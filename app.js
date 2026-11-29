@@ -1,799 +1,1240 @@
-'use strict';
-/* ================= CollegeApps · логика приложения ================= */
-const APP_VERSION = '2.1.0';
+/* Расписание НПК — app.js v5.0 (недели из файлов, корректные даты) */
+
+const SITE_URL = 'https://politech-nsk.ru/index.php/studentam';
+const BASE_URL = 'https://politech-nsk.ru';
+const PROXY = 'https://schedule-proxy.ivanushca99.workers.dev/?url=';
+const APP_VERSION = '5.0';
+const DAY_MS = 86400000;
+
+const DAYS = ['ВОСКРЕСЕНЬЕ', 'ПОНЕДЕЛЬНИК', 'ВТОРНИК', 'СРЕДА', 'ЧЕТВЕРГ', 'ПЯТНИЦА', 'СУББОТА'];
+const WEEK_DAYS = ['ПОНЕДЕЛЬНИК', 'ВТОРНИК', 'СРЕДА', 'ЧЕТВЕРГ', 'ПЯТНИЦА', 'СУББОТА'];
+
+const BELLS = [
+    { num: 1, halves: ['8:30 - 9:15', '9:25 - 10:10'] },
+    { num: 2, halves: ['10:30 - 11:15', '11:25 - 12:10'] },
+    { num: 3, halves: ['12:40 - 13:25', '13:35 - 14:20'] },
+    { num: 4, halves: ['14:30 - 15:15', '15:25 - 16:10'] },
+    { num: 5, halves: ['16:20 - 17:05', '17:15 - 18:00'] },
+    { num: 6, halves: ['18:10 - 18:55', '19:05 - 19:50'] }
+];
+
+let weeks = [];
+let activeWeekKey = null;
+let sheets = [];
+let groupsDatabase = {};
+let groupsList = [];
+let selectedGroupIndex = 0;
+let currentViewMode = localStorage.getItem('viewMode') === 'week' ? 'week' : 'day';
+let currentTab = 'schedule';
+let attendanceData = loadJSON('attendance', {});
+let attendanceThreshold = (function () {
+    const v = parseInt(localStorage.getItem('attThreshold'), 10);
+    return Number.isFinite(v) ? Math.min(100, Math.max(0, v)) : 70;
+})();
+let lastUpdated = null;
+let demoMode = false;
+let statusBanner = null;
+let isRefreshing = false;
+let showTodayOverride = false;
+let lastDateStr = getTodayString();
+let courseFilter = localStorage.getItem('courseFilter') || 'all';
+let searchQuery = '';
+let pendingTheme = null;
+let pendingGroupIdx = null;
 
 /* ---------- Утилиты ---------- */
-const $ = (s, r = document) => r.querySelector(s);
-const $$ = (s, r = document) => [...r.querySelectorAll(s)];
-const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const deep = o => JSON.parse(JSON.stringify(o));
-const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'id-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 9));
-const pad = n => String(n).padStart(2, '0');
-const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-const plural = (n, one, few, many) => {
-  const m10 = n % 10, m100 = n % 100;
-  return n + ' ' + (m10 === 1 && m100 !== 11 ? one : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? few : many);
-};
-const ic = (name, cls = '') => `<svg class="ic ${cls}" aria-hidden="true"><use href="#${name}"/></svg>`;
-function hi(text, q) {
-  if (!q) return esc(text);
-  const re = new RegExp('(' + escRe(q) + ')', 'ig');
-  return String(text).split(re).map((part, i) => i % 2 ? '<mark>' + esc(part) + '</mark>' : esc(part)).join('');
-}
 
-/* ---------- Даты ---------- */
-const DOW = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
-const DOW_FULL = ['Воскресенье', 'Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота'];
-const MON = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
-const MON_SHORT = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
-const sod = d => new Date(d.getFullYear(), d.getMonth(), d.getDate());
-const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
-const mondayOf = d => { const x = sod(d); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x; };
-const sameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
-const fmtDate = d => d.getDate() + ' ' + MON[d.getMonth()];
-const academicWeek = date => {
-  const y = date.getMonth() >= 8 ? date.getFullYear() : date.getFullYear() - 1;
-  return Math.round((mondayOf(date) - mondayOf(new Date(y, 8, 1))) / 6048e5) + 1;
-};
-
-/* ---------- Звонки и типы ---------- */
-const BELLS = [
-  { n: 1, s: '08:30', e: '10:00' }, { n: 2, s: '10:10', e: '11:40' },
-  { n: 3, s: '12:10', e: '13:40' }, { n: 4, s: '13:50', e: '15:20' },
-  { n: 5, s: '15:30', e: '17:00' }, { n: 6, s: '17:10', e: '18:40' },
-  { n: 7, s: '18:50', e: '20:20' }
-];
-const toMin = t => { const [a, b] = t.split(':').map(Number); return a * 60 + b; };
-BELLS.forEach(b => { b.sm = toMin(b.s); b.em = toMin(b.e); });
-
-const TYPES = {
-  lecture:  { label: 'Лекция',        icon: 'i-book' },
-  practice: { label: 'Практика',      icon: 'i-pen' },
-  lab:      { label: 'Лаб. работа',   icon: 'i-flask' },
-  exam:     { label: 'Зачёт / экзамен', icon: 'i-alert' },
-  other:    { label: 'Мероприятие',   icon: 'i-sparkle' }
-};
-const ACCENT_NAMES = { indigo: 'Индиго', ocean: 'Океан', sunset: 'Закат', lime: 'Лайм', magenta: 'Магента' };
-
-/* ---------- Стартовое расписание ---------- */
-function seedData() {
-  const L = (n, subject, teacher, room, type = 'lecture', week = 0, sub = 0, note = '') =>
-    ({ id: uid(), n, subject, teacher, room, type, week, sub, note });
-  const g = days => { const o = {}; for (let d = 1; d <= 6; d++) o[d] = days[d] || []; return o; };
-  return {
-    groups: ['ИСП-21', 'ИСП-22', 'ИСП-23', 'ОИБ-21'],
-    schedule: {
-      'ИСП-21': g({
-        1: [L(1, 'Математика', 'Иванова Н. П.', '305'), L(2, 'Разработка веб-приложений', 'Смирнов А. В.', '412', 'practice'), L(3, 'Базы данных', 'Ковалёв Д. И.', '412', 'lab', 0, 1), L(3, 'Базы данных', 'Ковалёв Д. И.', '414', 'lab', 0, 2), L(4, 'Английский язык', 'Орлова М. С.', '208', 'practice')],
-        2: [L(1, 'Физическая культура', 'Сидоров П. Н.', 'Спортзал', 'practice'), L(2, 'Операционные системы', 'Гусев И. К.', '305'), L(3, 'Разработка мобильных приложений', 'Смирнов А. В.', '412', 'lab', 0, 1), L(3, 'Разработка мобильных приложений', 'Смирнов А. В.', '414', 'lab', 0, 2), L(4, 'История', 'Никитина Е. А.', '301', 'lecture', 1), L(4, 'Философия', 'Никитина Е. А.', '301', 'lecture', 2)],
-        3: [L(1, 'Стандартизация и сертификация', 'Гусев И. К.', '305'), L(2, 'Базы данных', 'Ковалёв Д. И.', '412', 'practice'), L(3, 'Веб-дизайн', 'Смирнов А. В.', '412', 'lab', 0, 1), L(3, 'Веб-дизайн', 'Смирнов А. В.', '414', 'lab', 0, 2), L(4, 'Классный час', 'Никитина Е. А.', '301', 'other', 1, 0, 'Подведение итогов недели')],
-        4: [L(1, 'Математика', 'Иванова Н. П.', '305', 'practice'), L(2, 'Компьютерные сети', 'Гусев И. К.', '305'), L(3, 'Компьютерные сети', 'Гусев И. К.', '410', 'lab', 0, 1), L(3, 'Компьютерные сети', 'Гусев И. К.', '412', 'lab', 0, 2), L(4, 'Физика', 'Петров В. А.', '307', 'lecture', 2)],
-        5: [L(1, 'Английский язык', 'Орлова М. С.', '208', 'practice'), L(2, 'Разработка веб-приложений', 'Смирнов А. В.', '412'), L(3, 'Проектный практикум', 'Смирнов А. В.', '412', 'practice', 0, 0, 'Работа над курсовым проектом'), L(4, 'Физическая культура', 'Сидоров П. Н.', 'Спортзал', 'practice', 2)],
-        6: [L(1, 'Олимпиадная математика', 'Иванова Н. П.', '305', 'other', 1, 0, 'Электив, по желанию'), L(2, 'Зачёт: Базы данных', 'Ковалёв Д. И.', '412', 'exam', 2, 0, 'Зачётная неделя')]
-      }),
-      'ИСП-22': g({
-        1: [L(1, 'Информатика', 'Смирнов А. В.', '412'), L(2, 'Математика', 'Иванова Н. П.', '305', 'practice'), L(3, 'Основы алгоритмизации', 'Смирнов А. В.', '412', 'lab', 0, 1), L(3, 'Основы алгоритмизации', 'Смирнов А. В.', '414', 'lab', 0, 2)],
-        2: [L(1, 'Английский язык', 'Орлова М. С.', '208', 'practice'), L(2, 'Физика', 'Петров В. А.', '307'), L(3, 'Физика', 'Петров В. А.', '309', 'lab', 0, 1), L(3, 'Физика', 'Петров В. А.', '309', 'lab', 0, 2), L(4, 'История', 'Никитина Е. А.', '301')],
-        3: [L(1, 'Математика', 'Иванова Н. П.', '305'), L(2, 'Информатика', 'Смирнов А. В.', '412', 'practice'), L(3, 'Веб-разработка: HTML/CSS', 'Смирнов А. В.', '412', 'lab', 0, 1), L(3, 'Веб-разработка: HTML/CSS', 'Смирнов А. В.', '414', 'lab', 0, 2), L(4, 'Физическая культура', 'Сидоров П. Н.', 'Спортзал', 'practice')],
-        4: [L(1, 'Русский язык', 'Соколова Т. И.', '204'), L(2, 'Литература', 'Соколова Т. И.', '204'), L(3, 'Основы алгоритмизации', 'Смирнов А. В.', '412', 'practice'), L(4, 'Классный час', 'Соколова Т. И.', '204', 'other', 2)],
-        5: [L(1, 'Химия', 'Морозова Л. Д.', '303'), L(2, 'Химия', 'Морозова Л. Д.', '303', 'lab', 0, 1), L(2, 'Химия', 'Морозова Л. Д.', '303', 'lab', 0, 2), L(3, 'Английский язык', 'Орлова М. С.', '208', 'practice'), L(4, 'Обществознание', 'Никитина Е. А.', '301', 'lecture', 1)],
-        6: [L(1, 'Кружок: спортивное программирование', 'Смирнов А. В.', '412', 'other', 0, 0, 'Подготовка к олимпиаде')]
-      }),
-      'ИСП-23': g({
-        1: [L(1, 'Математика', 'Иванова Н. П.', '305'), L(2, 'Русский язык', 'Соколова Т. И.', '204'), L(3, 'Информатика', 'Ковалёв Д. И.', '410', 'practice'), L(4, 'Физическая культура', 'Сидоров П. Н.', 'Спортзал', 'practice')],
-        2: [L(1, 'История', 'Никитина Е. А.', '301'), L(2, 'Математика', 'Иванова Н. П.', '305', 'practice'), L(3, 'Информатика', 'Ковалёв Д. И.', '410', 'lab', 0, 1), L(3, 'Информатика', 'Ковалёв Д. И.', '412', 'lab', 0, 2)],
-        3: [L(1, 'Английский язык', 'Орлова М. С.', '208', 'practice'), L(2, 'Физика', 'Петров В. А.', '307'), L(3, 'Литература', 'Соколова Т. И.', '204'), L(4, 'ОБЖ', 'Сидоров П. Н.', '206', 'lecture', 1)],
-        4: [L(1, 'Математика', 'Иванова Н. П.', '305'), L(2, 'Информатика', 'Ковалёв Д. И.', '410'), L(3, 'Химия', 'Морозова Л. Д.', '303', 'lab', 0, 1), L(3, 'Химия', 'Морозова Л. Д.', '303', 'lab', 0, 2)],
-        5: [L(1, 'Биология', 'Морозова Л. Д.', '303'), L(2, 'Английский язык', 'Орлова М. С.', '208', 'practice'), L(3, 'Классный час', 'Никитина Е. А.', '301', 'other'), L(4, 'Физическая культура', 'Сидоров П. Н.', 'Спортзал', 'practice', 2)],
-        6: []
-      }),
-      'ОИБ-21': g({
-        1: [L(1, 'Криптография', 'Гусев И. К.', '408'), L(2, 'Защита информации', 'Гусев И. К.', '408', 'practice'), L(3, 'Программирование', 'Ковалёв Д. И.', '412', 'lab', 0, 1), L(3, 'Программирование', 'Ковалёв Д. И.', '414', 'lab', 0, 2)],
-        2: [L(1, 'Правовое обеспечение ИБ', 'Никитина Е. А.', '301'), L(2, 'Математика', 'Иванова Н. П.', '305', 'practice'), L(3, 'Сетевая безопасность', 'Гусев И. К.', '410', 'lab', 0, 1), L(3, 'Сетевая безопасность', 'Гусев И. К.', '412', 'lab', 0, 2), L(4, 'Английский язык', 'Орлова М. С.', '208', 'practice')],
-        3: [L(1, 'Криптография', 'Гусев И. К.', '408', 'lab', 0, 1), L(1, 'Криптография', 'Гусев И. К.', '408', 'lab', 0, 2), L(2, 'Операционные системы', 'Гусев И. К.', '305'), L(3, 'Базы данных', 'Ковалёв Д. И.', '412', 'practice')],
-        4: [L(1, 'Физическая культура', 'Сидоров П. Н.', 'Спортзал', 'practice'), L(2, 'Защита информации', 'Гусев И. К.', '408'), L(3, 'Программирование', 'Ковалёв Д. И.', '412', 'practice'), L(4, 'Философия', 'Никитина Е. А.', '301', 'lecture', 2)],
-        5: [L(1, 'Сетевая безопасность', 'Гусев И. К.', '410'), L(2, 'Криптография', 'Гусев И. К.', '408', 'practice'), L(3, 'Проектный практикум', 'Гусев И. К.', '408', 'practice', 0, 0, 'Аудит безопасности учебной сети'), L(4, 'История', 'Никитина Е. А.', '301', 'lecture', 1)],
-        6: [L(1, 'Зачёт: Криптография', 'Гусев И. К.', '408', 'exam', 1)]
-      })
-    }
-  };
-}
-
-/* ---------- Хранилище ---------- */
-const LS_PREFS = 'collegeapps.prefs.v2', LS_DATA = 'collegeapps.data.v2';
-const store = {
-  get(k, f) { try { const v = localStorage.getItem(k); return v == null ? f : JSON.parse(v); } catch (e) { return f; } },
-  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
-};
-const DEFAULT_PREFS = { theme: 'auto', accent: 'indigo', parityMode: 'auto', density: 'cozy', group: null, typeFilter: 'all', subFilter: 'all', sort: 'time', views: [] };
-let prefs = Object.assign({}, DEFAULT_PREFS, store.get(LS_PREFS, {}));
-if (!TYPES[prefs.typeFilter] && prefs.typeFilter !== 'all') prefs.typeFilter = 'all';
-if (!['all', '1', '2'].includes(String(prefs.subFilter))) prefs.subFilter = 'all';
-if (!['time', 'subject', 'room'].includes(prefs.sort)) prefs.sort = 'time';
-if (!Array.isArray(prefs.views)) prefs.views = [];
-
-function normalizeData(d) {
-  if (!d || typeof d !== 'object' || !Array.isArray(d.groups) || !d.groups.length || typeof d.schedule !== 'object' || !d.schedule) return null;
-  const groups = [...new Set(d.groups.map(g => String(g).trim().slice(0, 16)).filter(Boolean))].slice(0, 24);
-  if (!groups.length) return null;
-  const schedule = {};
-  for (const g of groups) {
-    schedule[g] = {};
-    const src = d.schedule[g] || {};
-    for (let day = 1; day <= 6; day++) {
-      const arr = Array.isArray(src[day]) ? src[day] : [];
-      schedule[g][day] = arr.filter(l => l && typeof l.subject === 'string' && l.subject.trim()).map(l => ({
-        id: String(l.id || uid()),
-        n: clamp(parseInt(l.n) || 1, 1, 7),
-        subject: String(l.subject).slice(0, 120),
-        teacher: String(l.teacher || '').slice(0, 80),
-        room: String(l.room || '').slice(0, 24),
-        type: TYPES[l.type] ? l.type : 'lecture',
-        week: [0, 1, 2].includes(+l.week) ? +l.week : 0,
-        sub: [0, 1, 2].includes(+l.sub) ? +l.sub : 0,
-        note: String(l.note || '').slice(0, 300)
-      }));
-    }
-  }
-  return { groups, schedule };
-}
-let data = normalizeData(store.get(LS_DATA, null)) || seedData();
-const saveData = () => store.set(LS_DATA, data);
-const savePrefs = () => store.set(LS_PREFS, prefs);
-
-/* ---------- Состояние ---------- */
-const state = {
-  group: data.groups.includes(prefs.group) ? prefs.group : data.groups[0],
-  day: 1, weekOffset: 0, query: '',
-  editMode: false, selection: new Set(), undo: [],
-  drawer: null, lastNowKey: '', lastDate: sod(new Date()).toDateString(),
-  flashId: null, editHintShown: false
-};
-function goToday() {
-  const now = new Date();
-  if (now.getDay() === 0) { state.weekOffset = 1; state.day = 1; }
-  else { state.weekOffset = 0; state.day = now.getDay(); }
-}
-goToday();
-
-/* ---------- Недели / выборки ---------- */
-function parityFor(date) {
-  const diff = Math.round((mondayOf(date) - mondayOf(new Date())) / 6048e5);
-  let base;
-  if (prefs.parityMode === 'odd') base = 1;
-  else if (prefs.parityMode === 'even') base = 0;
-  else base = academicWeek(new Date()) % 2 === 1 ? 1 : 0;
-  return ((((base + diff) % 2) + 2) % 2) === 1 ? 1 : 2;
-}
-const viewedMonday = () => addDays(mondayOf(new Date()), state.weekOffset * 7);
-const viewedDate = () => addDays(viewedMonday(), state.day - 1);
-const isTodayView = () => state.weekOffset === 0 && sameDay(viewedDate(), new Date());
-const lessonsFor = (group, day, par) => ((data.schedule[group] || {})[day] || []).filter(l => l.week === 0 || l.week === par);
-const dayLessons = () => lessonsFor(state.group, state.day, parityFor(viewedDate())).slice().sort((a, b) => a.n - b.n || a.sub - b.sub);
-const matchQ = (l, q) => (l.subject + ' ' + l.teacher + ' ' + l.room + ' ' + l.note).toLowerCase().includes(q);
-const filtersActive = () => !!state.query || prefs.typeFilter !== 'all' || String(prefs.subFilter) !== 'all';
-
-function visibleLessons() {
-  let arr = dayLessons();
-  const q = state.query.toLowerCase();
-  if (q) arr = arr.filter(l => matchQ(l, q));
-  if (prefs.typeFilter !== 'all') arr = arr.filter(l => l.type === prefs.typeFilter);
-  if (String(prefs.subFilter) !== 'all') arr = arr.filter(l => l.sub === 0 || l.sub === +prefs.subFilter);
-  const sort = state.editMode ? 'time' : prefs.sort;
-  if (sort === 'subject') arr = arr.slice().sort((a, b) => a.subject.localeCompare(b.subject, 'ru') || a.n - b.n);
-  else if (sort === 'room') arr = arr.slice().sort((a, b) => a.room.localeCompare(b.room, 'ru', { numeric: true }) || a.n - b.n);
-  return arr;
-}
-
-/* ---------- «Сейчас» ---------- */
-function nowInfo() {
-  const t = new Date(), dow = t.getDay();
-  if (dow === 0) return { kind: 'off' };
-  const mins = t.getHours() * 60 + t.getMinutes() + t.getSeconds() / 60;
-  const list = lessonsFor(state.group, dow, parityFor(t)).slice().sort((a, b) => a.n - b.n || a.sub - b.sub);
-  if (!list.length) return { kind: 'none' };
-  let next = null, prevEnd = null;
-  for (const l of list) {
-    const b = BELLS[l.n - 1];
-    if (mins >= b.sm && mins < b.em) return { kind: 'live', l, remain: (b.em - mins) * 60, p: (mins - b.sm) / (b.em - b.sm) * 100 };
-    if (b.sm > mins) { next = l; break; }
-    prevEnd = b.em;
-  }
-  if (next) {
-    const b = BELLS[next.n - 1];
-    return { kind: prevEnd == null ? 'before' : 'break', next, remain: (b.sm - mins) * 60, p: prevEnd == null ? 0 : clamp((mins - prevEnd) / (b.sm - prevEnd) * 100, 0, 100) };
-  }
-  return { kind: 'done', p: 100 };
-}
-function fmtRemain(sec) {
-  sec = Math.max(0, Math.round(sec));
-  const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
-  return h ? h + ':' + pad(m) + ':' + pad(s) : pad(m) + ':' + pad(s);
-}
-
-/* ---------- Рендер ---------- */
-function renderGroupSelect() {
-  $('#groupSelect').innerHTML = data.groups.map(g => `<option value="${esc(g)}" ${g === state.group ? 'selected' : ''}>${esc(g)}</option>`).join('');
-}
-function renderWeekChip() {
-  const par = parityFor(new Date()), week = academicWeek(new Date());
-  $('#weekChip').innerHTML = `<i class="dot ${par === 1 ? 'odd' : 'even'}"></i>${par === 1 ? 'Числитель' : 'Знаменатель'} · ${prefs.parityMode === 'auto' ? week + '-я нед.' : 'вручную'}`;
-}
-function renderWeekNav() {
-  const m = viewedMonday(), sat = addDays(m, 5);
-  $('#weekLabel').textContent = m.getMonth() === sat.getMonth()
-    ? `${m.getDate()}–${sat.getDate()} ${MON_SHORT[m.getMonth()]}`
-    : `${m.getDate()} ${MON_SHORT[m.getMonth()]} – ${sat.getDate()} ${MON_SHORT[sat.getMonth()]}`;
-  $('#weekSub').textContent = state.weekOffset === 0 ? 'текущая неделя' : (state.weekOffset > 0 ? '+' + state.weekOffset + ' нед.' : state.weekOffset + ' нед.');
-  const now = new Date();
-  const atToday = now.getDay() === 0 ? (state.weekOffset === 1 && state.day === 1) : (state.weekOffset === 0 && state.day === now.getDay());
-  $('#btnToday').classList.toggle('attn', !atToday);
-}
-function renderDays() {
-  const m = viewedMonday(), now = new Date();
-  $('#daysScroll').innerHTML = [1, 2, 3, 4, 5, 6].map(d => {
-    const date = addDays(m, d - 1);
-    const count = lessonsFor(state.group, d, parityFor(date)).length;
-    const today = sameDay(date, now);
-    return `<button class="day-tab ${state.day === d ? 'active' : ''} ${today ? 'today' : ''}" data-day="${d}" title="${plural(count, 'пара', 'пары', 'пар')}">
-      <span class="dow">${DOW[d]}</span><span class="dnum">${date.getDate()}</span><span class="dcount">${count || '—'}</span></button>`;
-  }).join('');
-}
-function renderDayHead() {
-  const date = viewedDate(), par = parityFor(date);
-  const all = dayLessons().length, vis = visibleLessons().length;
-  $('#dayHead').innerHTML = `
-    <h1>${DOW_FULL[state.day]}, ${fmtDate(date)}</h1>
-    <span class="dh-chip par">${par === 1 ? 'числитель' : 'знаменатель'}</span>
-    <span class="dh-chip">${plural(all, 'пара', 'пары', 'пар')}${filtersActive() && vis !== all ? ' · показано ' + vis : ''}</span>
-    ${state.editMode ? `<button class="btn btn-primary sm" data-action="add-pair">${ic('i-plus')}Добавить пару</button>` : ''}`;
-}
-function itemHTML(l, i) {
-  const b = BELLS[l.n - 1], t = TYPES[l.type], q = state.query;
-  const sel = state.selection.has(l.id);
-  let live = false, past = false, p = 0;
-  if (isTodayView()) {
-    const now = new Date(), mins = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
-    live = mins >= b.sm && mins < b.em; past = mins >= b.em;
-    p = clamp((mins - b.sm) / (b.em - b.sm) * 100, 0, 100);
-  }
-  const dragOK = state.editMode && !filtersActive();
-  const par = parityFor(viewedDate());
-  const nums = [...new Set(dayLessons().map(x => x.n))].sort((a, b2) => a - b2);
-  const ni = nums.indexOf(l.n);
-  return `<article class="item ${live ? 'is-live' : ''} ${past ? 'is-past' : ''} ${sel ? 'is-selected' : ''} ${state.flashId === l.id ? 'is-flash' : ''}" data-id="${l.id}" style="--i:${i};--tc:var(--t-${l.type})">
-    <div class="rail"><span class="t-start">${b.s}</span><span class="t-end">${b.e}</span><i class="node"></i></div>
-    <div class="card" role="button" tabindex="0" data-action="open" aria-label="${esc(l.subject)}">
-      <label class="pick"><input type="checkbox" data-action="select" ${sel ? 'checked' : ''} aria-label="Выбрать пару"></label>
-      <span class="grip" ${dragOK ? 'draggable="true"' : ''} data-action="grip" title="${dragOK ? 'Перетащи на другую пару — они поменяются местами' : 'Сбрось фильтры, чтобы менять порядок'}">${ic('i-grip')}</span>
-      <div class="card-main">
-        <div class="card-top">
-          <span class="num">${l.n}-я пара</span>
-          <span class="badge" style="--c:var(--t-${l.type})"><i></i>${t.label}</span>
-          ${l.sub ? `<span class="mini-chip">подгр. ${l.sub}</span>` : ''}
-          ${l.week ? `<span class="mini-chip wk">${l.week === 1 ? 'числ.' : 'знам.'}</span>` : ''}
-        </div>
-        <h3 class="subj">${hi(l.subject, q)}</h3>
-        <div class="meta">
-          ${l.teacher ? `<span class="m">${ic('i-user')}${hi(l.teacher, q)}</span>` : ''}
-          ${l.room ? `<span class="m room">${ic('i-pin')}${hi(l.room, q)}</span>` : ''}
-          ${l.note ? `<span class="m" title="${esc(l.note)}">${ic('i-info')}</span>` : ''}
-        </div>
-      </div>
-      <div class="quick">
-        <button data-action="up" ${ni <= 0 ? 'disabled' : ''} aria-label="Раньше">${ic('i-up')}</button>
-        <button data-action="down" ${ni >= nums.length - 1 ? 'disabled' : ''} aria-label="Позже">${ic('i-down')}</button>
-      </div>
-      ${live ? `<div class="livebar"><i style="width:${p.toFixed(1)}%"></i></div>` : ''}
-    </div>
-  </article>`;
-}
-function renderTimeline() {
-  const all = dayLessons(), vis = visibleLessons(), box = $('#timeline');
-  if (!all.length) {
-    box.innerHTML = `<div class="empty"><div class="empty-art">${ic('i-moon')}</div><h3>Пар нет</h3><p>Свободный день — отдохни или займись своими проектами.</p>${state.editMode ? `<button class="btn btn-primary" data-action="add-pair">${ic('i-plus')}Добавить пару</button>` : ''}</div>`;
-  } else if (!vis.length) {
-    const q = state.query.toLowerCase(), hints = [];
-    if (q) for (let d = 1; d <= 6; d++) {
-      if (d === state.day) continue;
-      const c = lessonsFor(state.group, d, parityFor(addDays(viewedMonday(), d - 1))).filter(l => matchQ(l, q)).length;
-      if (c) hints.push({ d, c });
-    }
-    box.innerHTML = `<div class="empty"><div class="empty-art">${ic('i-search')}</div><h3>Ничего не найдено</h3><p>Попробуй изменить запрос или сбросить фильтры.</p>
-      <button class="btn btn-ghost" data-action="reset-filters">${ic('i-reset')}Сбросить фильтры</button>
-      ${hints.length ? `<div class="hints">${hints.map(h => `<button class="chip" data-action="jump-day" data-day="${h.d}">${DOW[h.d]} · ${h.c}</button>`).join('')}</div>` : ''}</div>`;
-  } else {
-    box.innerHTML = vis.map((l, i) => itemHTML(l, i)).join('');
-  }
-  renderBulk();
-}
-function renderBulk() {
-  const n = state.selection.size;
-  $('#bulkBar').hidden = n === 0;
-  $('#selCount').textContent = 'Выбрано: ' + n;
-}
-function renderNow() {
-  const strip = $('#nowStrip');
-  if (!isTodayView()) { strip.hidden = true; return; }
-  const info = nowInfo();
-  strip.hidden = false;
-  let tone = 'muted', label = '', subject = '', meta = '', cap = '', cd = '—', p = info.p || 0, showCd = true;
-  if (info.kind === 'live') {
-    const l = info.l; tone = 'ok'; label = `Идёт ${l.n}-я пара`; subject = l.subject;
-    meta = [l.room, l.teacher, l.sub ? 'подгр. ' + l.sub : ''].filter(Boolean).join(' · ');
-    cap = 'до звонка'; cd = fmtRemain(info.remain);
-  } else if (info.kind === 'break' || info.kind === 'before') {
-    const l = info.next; tone = info.kind === 'break' ? 'warn' : 'info';
-    label = info.kind === 'break' ? 'Перерыв' : 'Скоро первая пара';
-    subject = 'Далее: ' + l.subject;
-    meta = [l.n + '-я пара', l.room, l.teacher].filter(Boolean).join(' · ');
-    cap = 'до начала'; cd = fmtRemain(info.remain);
-  } else if (info.kind === 'done') {
-    label = 'На сегодня всё'; subject = 'Пары закончились'; meta = 'Хорошего отдыха!'; showCd = false; p = 100;
-  } else {
-    label = 'Сегодня пар нет'; subject = 'Выходной'; meta = 'До встречи на неделе!'; showCd = false; p = 0;
-  }
-  strip.className = 'now ' + tone;
-  strip.innerHTML = `
-    <div class="now-left"><span class="now-tag"><i class="pulse"></i>${esc(label)}</span><b class="now-subj">${esc(subject)}</b><span class="now-meta">${esc(meta)}</span></div>
-    ${showCd ? `<div class="now-right"><span class="cd" id="cdTime">${cd}</span><small>${esc(cap)}</small></div>` : ''}
-    <div class="now-prog"><i id="nowProg" style="width:${clamp(p, 0, 100)}%"></i></div>`;
-}
-function renderBells() {
-  const info = nowInfo();
-  const html = BELLS.map(b => {
-    const cur = info.kind === 'live' && info.l.n === b.n;
-    const soon = (info.kind === 'break' || info.kind === 'before') && info.next.n === b.n;
-    return `<div class="bell-row ${cur ? 'cur' : soon ? 'soon' : ''}"><span class="bn">${b.n}</span><span class="bt">${b.s} – ${b.e}</span>${cur ? '<span class="bm">сейчас</span>' : soon ? '<span class="bm">скоро</span>' : ''}</div>`;
-  }).join('');
-  $('#bellsList').innerHTML = html;
-  $('#bellsSheet').innerHTML = html;
-}
-function renderWeekBars() {
-  const m = viewedMonday(), now = new Date();
-  const counts = [1, 2, 3, 4, 5, 6].map(d => lessonsFor(state.group, d, parityFor(addDays(m, d - 1))).length);
-  const max = Math.max(1, ...counts);
-  $('#weekBars').innerHTML = counts.map((c, i) => {
-    const d = i + 1, today = sameDay(addDays(m, i), now);
-    return `<button class="wbar ${state.day === d ? 'active' : ''}" data-day="${d}"><span class="wd">${DOW[d]}${today ? '•' : ''}</span><span class="track"><i style="width:${c / max * 100}%"></i></span><span class="wc">${c}</span></button>`;
-  }).join('');
-}
-function renderViews() {
-  const row = $('#viewsRow');
-  row.hidden = !prefs.views.length;
-  row.innerHTML = prefs.views.map(v => `<span class="view-chip"><button data-action="apply-view" data-id="${v.id}" title="Применить вид">${ic('i-star')}${esc(v.name)}</button><button class="vx" data-action="del-view" data-id="${v.id}" aria-label="Удалить вид">${ic('i-x')}</button></span>`).join('');
-}
-function renderGroupsList() {
-  $('#groupsList').innerHTML = data.groups.map(g => {
-    const total = Object.values(data.schedule[g]).reduce((s, a) => s + a.length, 0);
-    return `<div class="group-row"><b>${esc(g)}</b><small>${plural(total, 'пара', 'пары', 'пар')} в неделе</small><button class="icon-btn" data-action="del-group" data-g="${esc(g)}" ${data.groups.length <= 1 ? 'disabled' : ''} aria-label="Удалить группу ${esc(g)}">${ic('i-trash')}</button></div>`;
-  }).join('');
-}
-function updateEditUI() {
-  document.body.classList.toggle('editing', state.editMode);
-  $('#btnEdit').classList.toggle('active', state.editMode);
-  $('#btnEdit span').textContent = state.editMode ? 'Готово' : 'Правка';
-  $('#fab').hidden = !state.editMode;
-  $('#btnAddGroup').hidden = !state.editMode;
-  $('#sortSelect').disabled = state.editMode;
-}
-function renderAll() {
-  state.lastNowKey = '';
-  renderGroupSelect(); renderWeekChip(); renderWeekNav(); renderDays();
-  renderDayHead(); renderTimeline(); renderNow(); renderBells(); renderWeekBars();
-  renderViews(); renderGroupsList(); updateEditUI();
-  syncControls();
-}
-function renderContent() { renderDayHead(); renderTimeline(); }
-function syncControls() {
-  $$('#typeChips .chip').forEach(c => c.classList.toggle('active', c.dataset.type === prefs.typeFilter));
-  $$('#subSeg button').forEach(c => c.classList.toggle('active', String(c.dataset.sub) === String(prefs.subFilter)));
-  $('#sortSelect').value = prefs.sort;
-  $$('#themeSeg button').forEach(b => b.classList.toggle('active', b.dataset.theme === prefs.theme));
-  $$('#paritySeg button').forEach(b => b.classList.toggle('active', b.dataset.parity === prefs.parityMode));
-  $$('#densitySeg button').forEach(b => b.classList.toggle('active', b.dataset.density === prefs.density));
-  $$('#accentRow button').forEach(b => b.classList.toggle('active', b.dataset.accent === prefs.accent));
-  $('#accentName').textContent = ACCENT_NAMES[prefs.accent] || 'Индиго';
-}
-
-/* ---------- Live-тик ---------- */
-function updateLive() {
-  if (!isTodayView()) return;
-  const t = new Date(), mins = t.getHours() * 60 + t.getMinutes() + t.getSeconds() / 60;
-  const map = new Map(dayLessons().map(l => [l.id, l]));
-  $$('#timeline .item').forEach(el => {
-    const l = map.get(el.dataset.id); if (!l) return;
-    const b = BELLS[l.n - 1];
-    const live = mins >= b.sm && mins < b.em, past = mins >= b.em;
-    el.classList.toggle('is-live', live); el.classList.toggle('is-past', past);
-    let bar = el.querySelector('.livebar');
-    if (live) {
-      if (!bar) { bar = document.createElement('div'); bar.className = 'livebar'; bar.innerHTML = '<i></i>'; el.querySelector('.card').appendChild(bar); }
-      bar.firstChild.style.width = clamp((mins - b.sm) / (b.em - b.sm) * 100, 0, 100) + '%';
-    } else if (bar) bar.remove();
-  });
-}
-function tick() {
-  const now = new Date(), ds = sod(now).toDateString();
-  if (ds !== state.lastDate) { state.lastDate = ds; renderAll(); }
-  const info = nowInfo();
-  const key = info.kind + ':' + ((info.l && info.l.id) || '') + ':' + ((info.next && info.next.id) || '');
-  if (key !== state.lastNowKey) {
-    state.lastNowKey = key;
-    renderNow(); renderBells();
-    if (info.kind === 'live') { const logo = $('#logoBell'); logo.classList.remove('ring'); void logo.offsetWidth; logo.classList.add('ring'); }
-  }
-  const cd = $('#cdTime'); if (cd && info.remain != null) cd.textContent = fmtRemain(info.remain);
-  const pr = $('#nowProg'); if (pr && info.p != null) pr.style.width = clamp(info.p, 0, 100) + '%';
-  updateLive();
-  document.title = info.kind === 'live' && info.l
-    ? `▸ ${fmtRemain(info.remain)} · ${info.l.subject} — CollegeApps`
-    : 'CollegeApps — расписание пар';
-}
-
-/* ---------- Тосты ---------- */
-function toast(msg, { icon = 'i-check', tone = 'ok', action = null, duration = 3200 } = {}) {
-  const box = $('#toasts');
-  while (box.children.length >= 3) box.firstChild.remove();
-  const el = document.createElement('div');
-  el.className = 'toast ' + tone;
-  el.innerHTML = `${ic(icon)}<span class="t-msg">${esc(msg)}</span>${action ? `<button class="t-act">${esc(action.label)}</button>` : ''}<button class="t-x" aria-label="Закрыть">${ic('i-x')}</button>`;
-  const kill = () => { el.classList.add('out'); setTimeout(() => el.remove(), 260); };
-  el.querySelector('.t-x').onclick = kill;
-  if (action) el.querySelector('.t-act').onclick = () => { action.cb(); kill(); };
-  box.appendChild(el);
-  if (duration > 0) setTimeout(() => { if (el.isConnected) kill(); }, duration);
-}
-
-/* ---------- Undo ---------- */
-function snapshot() { state.undo.push(deep(data)); if (state.undo.length > 10) state.undo.shift(); }
-function undo() {
-  const s = state.undo.pop(); if (!s) return;
-  data = s;
-  if (!data.groups.includes(state.group)) state.group = data.groups[0];
-  state.selection.clear(); saveData(); closeDrawer(); renderAll();
-  toast('Восстановлено', { icon: 'i-reset' });
-}
-
-/* ---------- Мутации ---------- */
-function findLesson(id) {
-  for (let d = 1; d <= 6; d++) {
-    const arr = data.schedule[state.group][d];
-    const i = arr.findIndex(l => l.id === id);
-    if (i >= 0) return { lesson: arr[i], day: d, index: i };
-  }
-  return null;
-}
-function deleteLesson(id) {
-  const f = findLesson(id); if (!f) return;
-  snapshot();
-  data.schedule[state.group][f.day].splice(f.index, 1);
-  state.selection.delete(id); saveData(); closeDrawer(); renderAll();
-  toast(`«${f.lesson.subject}» удалена`, { icon: 'i-trash', tone: 'warn', duration: 6500, action: { label: 'Отменить', cb: undo } });
-}
-function bulkDelete() {
-  const ids = [...state.selection]; if (!ids.length) return;
-  snapshot();
-  for (let d = 1; d <= 6; d++) data.schedule[state.group][d] = data.schedule[state.group][d].filter(l => !ids.includes(l.id));
-  state.selection.clear(); saveData(); renderAll();
-  toast(plural(ids.length, 'пара удалена', 'пары удалены', 'пар удалено'), { icon: 'i-trash', tone: 'warn', duration: 6500, action: { label: 'Отменить', cb: undo } });
-}
-function swapSlots(arr, par, a, b) {
-  if (a === b) return false;
-  arr.forEach(l => { if (l.week === 0 || l.week === par) { if (l.n === a) l.n = b; else if (l.n === b) l.n = a; } });
-  return true;
-}
-function slotSwap(id, dir) {
-  const arr = data.schedule[state.group][state.day], par = parityFor(viewedDate());
-  const mine = arr.find(l => l.id === id); if (!mine) return;
-  const nums = [...new Set(arr.filter(l => l.week === 0 || l.week === par).map(l => l.n))].sort((a, b) => a - b);
-  const i = nums.indexOf(mine.n), j = i + dir;
-  if (j < 0 || j >= nums.length) return;
-  swapSlots(arr, par, nums[i], nums[j]); saveData(); renderAll();
-}
-function slotConflict(day, n, sub, week, excludeId) {
-  return (data.schedule[state.group][day] || []).find(l =>
-    l.id !== excludeId && l.n === n &&
-    (l.sub === 0 || sub === 0 || l.sub === sub) &&
-    (l.week === 0 || week === 0 || l.week === week));
-}
-
-/* ---------- Drawer ---------- */
-let lastFocus = null;
-function openDrawer(mode, payload = {}) {
-  state.drawer = { mode, ...payload };
-  lastFocus = document.activeElement;
-  renderDrawer();
-  $('#drawerScrim').classList.add('show');
-  $('#drawer').classList.add('show');
-  $('#drawer').setAttribute('aria-hidden', 'false');
-  document.body.classList.add('locked', 'drawer-open');
-  setTimeout(() => { const f = $('#drawerContent [autofocus]') || $('#drawerContent button'); if (f) f.focus(); }, 120);
-}
-function closeDrawer() {
-  if (!state.drawer) return;
-  state.drawer = null;
-  $('#drawerScrim').classList.remove('show');
-  $('#drawer').classList.remove('show');
-  $('#drawer').setAttribute('aria-hidden', 'true');
-  document.body.classList.remove('drawer-open');
-  if (!document.body.classList.contains('sheet-open')) document.body.classList.remove('locked');
-  if (lastFocus && lastFocus.isConnected) lastFocus.focus();
-}
-function drRow(icon, label, value) {
-  return `<div class="dr-row">${ic(icon)}<span class="dl">${esc(label)}</span><span class="dv">${esc(value)}</span></div>`;
-}
-function renderDrawer() {
-  const d = state.drawer; if (!d) return;
-  const box = $('#drawerContent');
-  if (d.mode === 'group') {
-    box.innerHTML = `
-      <header class="dr-head"><span class="dr-kicker">Новая группа</span><button class="icon-btn" data-action="close" aria-label="Закрыть">${ic('i-x')}</button></header>
-      <form id="groupForm">
-        <label class="f"><span>Название группы *</span><input name="name" required maxlength="16" placeholder="Например, ИСП-24" autofocus autocomplete="off"></label>
-        <p class="hint">Создастся пустое расписание — заполни его в режиме правки.</p>
-        <p class="form-err" id="formErr" hidden></p>
-        <div class="dr-actions"><button type="submit" class="btn btn-primary">${ic('i-check')}Создать</button><button type="button" class="btn btn-ghost" data-action="close">Отмена</button></div>
-      </form>`;
-    return;
-  }
-  if (d.mode === 'view') {
-    const f = findLesson(d.id); if (!f) { closeDrawer(); return; }
-    const l = f.lesson, b = BELLS[l.n - 1], t = TYPES[l.type];
-    box.innerHTML = `
-      <header class="dr-head"><span class="badge" style="--c:var(--t-${l.type})"><i></i>${t.label}</span><button class="icon-btn" data-action="close" aria-label="Закрыть">${ic('i-x')}</button></header>
-      <h2 class="dr-title">${esc(l.subject)}</h2>
-      ${drRow('i-clock', 'Время', `${l.n}-я пара · ${b.s}–${b.e} · 90 мин`)}
-      ${drRow('i-cal', 'День', `${DOW_FULL[f.day]}, ${fmtDate(addDays(viewedMonday(), f.day - 1))}`)}
-      ${drRow('i-user', 'Преподаватель', l.teacher || '—')}
-      ${drRow('i-pin', 'Аудитория', l.room || '—')}
-      ${drRow('i-users', 'Подгруппа', l.sub ? l.sub + '-я' : 'вся группа')}
-      ${drRow('i-cal', 'Неделя', l.week === 1 ? 'числитель' : l.week === 2 ? 'знаменатель' : 'каждая')}
-      ${l.note ? drRow('i-info', 'Заметка', l.note) : ''}
-      <div class="dr-actions">
-        <button class="btn btn-primary" data-action="edit">${ic('i-pen')}Изменить</button>
-        <button class="btn btn-ghost" data-action="share">${ic('i-share')}Поделиться</button>
-        <button class="btn btn-danger-ghost" data-action="delete">${ic('i-trash')}Удалить</button>
-      </div>`;
-    return;
-  }
-  /* edit / new */
-  const isNew = d.mode === 'new';
-  const f = isNew ? null : findLesson(d.id);
-  if (!isNew && !f) { closeDrawer(); return; }
-  const day = isNew ? (d.day || state.day) : f.day;
-  let defN = 1;
-  if (isNew) {
-    const used = new Set(dayLessons().map(l => l.n));
-    defN = [1, 2, 3, 4, 5, 6, 7].find(n => !used.has(n)) || clamp(Math.max(...used, 0) + 1, 1, 7);
-  }
-  const l = isNew ? { subject: '', teacher: '', room: '', type: 'practice', week: 0, sub: 0, note: '', n: defN } : f.lesson;
-  const opt = (v, cur, label) => `<option value="${v}" ${String(v) === String(cur) ? 'selected' : ''}>${esc(label)}</option>`;
-  box.innerHTML = `
-    <header class="dr-head"><span class="dr-kicker">${isNew ? 'Новая пара' : 'Изменение пары'}</span><button class="icon-btn" data-action="close" aria-label="Закрыть">${ic('i-x')}</button></header>
-    <form id="lessonForm" data-id="${isNew ? '' : l.id}" data-origday="${day}">
-      <label class="f"><span>Предмет *</span><input name="subject" required maxlength="120" value="${esc(l.subject)}" autofocus autocomplete="off"></label>
-      <div class="f2">
-        <label class="f"><span>День</span><select name="day">${[1, 2, 3, 4, 5, 6].map(x => opt(x, day, DOW_FULL[x])).join('')}</select></label>
-        <label class="f"><span>Пара</span><select name="n">${BELLS.map(b => opt(b.n, l.n, `${b.n} · ${b.s}–${b.e}`)).join('')}</select></label>
-      </div>
-      <div class="f2">
-        <label class="f"><span>Тип</span><select name="type">${Object.entries(TYPES).map(([k, t]) => opt(k, l.type, t.label)).join('')}</select></label>
-        <label class="f"><span>Подгруппа</span><select name="sub">${opt(0, l.sub, 'Вся группа')}${opt(1, l.sub, '1-я')}${opt(2, l.sub, '2-я')}</select></label>
-      </div>
-      <div class="f2">
-        <label class="f"><span>Неделя</span><select name="week">${opt(0, l.week, 'Каждая')}${opt(1, l.week, 'Числитель')}${opt(2, l.week, 'Знаменатель')}</select></label>
-        <label class="f"><span>Аудитория</span><input name="room" maxlength="24" value="${esc(l.room)}" autocomplete="off"></label>
-      </div>
-      <label class="f"><span>Преподаватель</span><input name="teacher" maxlength="80" value="${esc(l.teacher)}" autocomplete="off"></label>
-      <label class="f"><span>Заметка</span><textarea name="note" rows="3" maxlength="300">${esc(l.note)}</textarea></label>
-      <p class="form-err" id="formErr" hidden></p>
-      <div class="dr-actions"><button type="submit" class="btn btn-primary">${ic('i-check')}Сохранить</button><button type="button" class="btn btn-ghost" data-action="close">Отмена</button></div>
-    </form>`;
-}
-function submitLesson(form) {
-  const fd = new FormData(form);
-  const id = form.dataset.id || null;
-  const origDay = +form.dataset.origday;
-  const day = clamp(+fd.get('day'), 1, 6);
-  const lesson = {
-    id: id || uid(),
-    n: clamp(+fd.get('n'), 1, 7),
-    subject: String(fd.get('subject') || '').trim().slice(0, 120),
-    teacher: String(fd.get('teacher') || '').trim().slice(0, 80),
-    room: String(fd.get('room') || '').trim().slice(0, 24),
-    type: TYPES[fd.get('type')] ? fd.get('type') : 'lecture',
-    week: [0, 1, 2].includes(+fd.get('week')) ? +fd.get('week') : 0,
-    sub: [0, 1, 2].includes(+fd.get('sub')) ? +fd.get('sub') : 0,
-    note: String(fd.get('note') || '').trim().slice(0, 300)
-  };
-  const err = $('#formErr');
-  if (!lesson.subject) { err.textContent = 'Укажи название предмета.'; err.hidden = false; return; }
-  const clash = slotConflict(day, lesson.n, lesson.sub, lesson.week, id);
-  if (clash) {
-    err.textContent = `На это время уже есть «${clash.subject}» (${clash.sub ? 'подгр. ' + clash.sub : 'вся группа'}). Выбери другую пару, подгруппу или неделю.`;
-    err.hidden = false; return;
-  }
-  if (id) {
-    const f = findLesson(id);
-    if (f) data.schedule[state.group][f.day].splice(f.index, 1);
-  }
-  data.schedule[state.group][day].push(lesson);
-  state.day = day; state.flashId = lesson.id;
-  saveData(); closeDrawer(); renderAll();
-  setTimeout(() => { state.flashId = null; }, 1200);
-  toast(id ? 'Пара сохранена' : 'Пара добавлена');
-}
-function submitGroup(form) {
-  const name = String(new FormData(form).get('name') || '').trim().toUpperCase().slice(0, 16);
-  const err = $('#formErr');
-  if (!name) { err.textContent = 'Укажи название группы.'; err.hidden = false; return; }
-  if (data.groups.includes(name)) { err.textContent = 'Такая группа уже есть.'; err.hidden = false; return; }
-  data.groups.push(name);
-  data.schedule[name] = {}; for (let d = 1; d <= 6; d++) data.schedule[name][d] = [];
-  state.group = name; prefs.group = name;
-  saveData(); savePrefs(); closeDrawer(); renderAll();
-  toast(`Группа ${name} создана`);
-}
-
-/* ---------- Поделиться ---------- */
-async function copyText(text) {
-  try { await navigator.clipboard.writeText(text); return true; }
-  catch (e) {
+function loadJSON(key, fallback) {
     try {
-      const ta = document.createElement('textarea');
-      ta.value = text; ta.style.cssText = 'position:fixed;opacity:0';
-      document.body.appendChild(ta); ta.select();
-      const ok = document.execCommand('copy'); ta.remove(); return ok;
-    } catch (e2) { return false; }
-  }
-}
-async function shareLesson(id) {
-  const f = findLesson(id); if (!f) return;
-  const l = f.lesson, b = BELLS[l.n - 1];
-  const text = [
-    `${l.n}-я пара · ${l.subject}`,
-    `${b.s}–${b.e} · ${DOW_FULL[f.day]}, ${fmtDate(addDays(viewedMonday(), f.day - 1))}`,
-    [l.teacher, l.room ? 'ауд. ' + l.room : '', l.sub ? 'подгр. ' + l.sub : '', l.week === 1 ? 'числитель' : l.week === 2 ? 'знаменатель' : ''].filter(Boolean).join(' · '),
-    `Группа ${state.group} · CollegeApps`
-  ].join('\n');
-  if (navigator.share) {
-    try { await navigator.share({ title: 'CollegeApps', text }); return; }
-    catch (e) { if (e && e.name === 'AbortError') return; }
-  }
-  toast(await copyText(text) ? 'Скопировано в буфер обмена' : 'Не удалось скопировать', { icon: 'i-share', tone: 'ok' });
+        const raw = localStorage.getItem(key);
+        if (!raw) return fallback;
+        const val = JSON.parse(raw);
+        return (val && typeof val === 'object' && !Array.isArray(val)) ? val : fallback;
+    } catch (e) { return fallback; }
 }
 
-/* ---------- Виды ---------- */
-function saveView() {
-  const v = { id: uid(), group: state.group, type: prefs.typeFilter, sub: String(prefs.subFilter), sort: prefs.sort };
-  if (prefs.views.some(x => x.group === v.group && x.type === v.type && x.sub === v.sub && x.sort === v.sort)) {
-    toast('Такой вид уже сохранён', { icon: 'i-star', tone: 'info' }); return;
-  }
-  if (prefs.views.length >= 6) { toast('Максимум 6 видов — удали ненужный', { icon: 'i-star', tone: 'warn' }); return; }
-  v.name = v.group
-    + (v.type !== 'all' ? ' · ' + TYPES[v.type].label : '')
-    + (v.sub !== 'all' ? ' · подгр. ' + v.sub : '')
-    + (v.sort !== 'time' ? (v.sort === 'subject' ? ' · по предмету' : ' · по аудитории') : '');
-  prefs.views.push(v); savePrefs(); renderViews();
-  toast('Вид сохранён', { icon: 'i-star' });
-}
-function applyView(id) {
-  const v = prefs.views.find(x => x.id === id); if (!v) return;
-  if (data.groups.includes(v.group)) { state.group = v.group; prefs.group = v.group; }
-  prefs.typeFilter = v.type; prefs.subFilter = v.sub; prefs.sort = v.sort;
-  state.selection.clear(); savePrefs(); renderAll();
-  toast('Вид применён', { icon: 'i-star' });
-}
-function delView(id) {
-  const i = prefs.views.findIndex(x => x.id === id); if (i < 0) return;
-  const [v] = prefs.views.splice(i, 1); savePrefs(); renderViews();
-  toast('Вид удалён', { icon: 'i-trash', tone: 'warn', duration: 5000, action: { label: 'Отменить', cb: () => { prefs.views.splice(Math.min(i, prefs.views.length), 0, v); savePrefs(); renderViews(); } } });
+function esc(s) {
+    return String(s).replace(/[&<>"']/g, c => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[c]));
 }
 
-/* ---------- Данные: экспорт / импорт / сброс ---------- */
-function exportJSON() {
-  const payload = { app: 'CollegeApps', version: 2, exportedAt: new Date().toISOString(), groups: data.groups, schedule: data.schedule };
-  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-  const a = document.createElement('a'), d = new Date();
-  a.href = URL.createObjectURL(blob);
-  a.download = `collegeapps-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}.json`;
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-  toast('Расписание экспортировано', { icon: 'i-download' });
-}
-async function importJSON(file) {
-  try {
-    const norm = normalizeData(JSON.parse(await file.text()));
-    if (!norm) throw new Error('bad');
-    snapshot(); data = norm;
-    if (!data.groups.includes(state.group)) state.group = data.groups[0];
-    state.selection.clear(); saveData(); renderAll();
-    toast('Импортировано: ' + plural(data.groups.length, 'группа', 'группы', 'групп'), { icon: 'i-upload', duration: 6500, action: { label: 'Отменить', cb: undo } });
-  } catch (e) {
-    toast('Не удалось прочитать файл — нужен JSON, экспортированный из CollegeApps', { icon: 'i-alert', tone: 'danger', duration: 5000 });
-  }
-}
-function askReset() {
-  toast('Сбросить все правки и вернуть стартовое расписание?', {
-    icon: 'i-reset', tone: 'warn', duration: 7000,
-    action: { label: 'Сбросить', cb: () => { snapshot(); data = seedData(); state.group = data.groups[0]; state.selection.clear(); saveData(); renderAll(); toast('Расписание сброшено', { icon: 'i-reset', duration: 6500, action: { label: 'Отменить', cb: undo } }); } }
-  });
-}
-function askDeleteGroup(g) {
-  toast(`Удалить группу ${g} и всё её расписание?`, {
-    icon: 'i-trash', tone: 'warn', duration: 7000,
-    action: { label: 'Удалить', cb: () => {
-      if (data.groups.length <= 1) return;
-      snapshot();
-      data.groups = data.groups.filter(x => x !== g); delete data.schedule[g];
-      if (state.group === g) state.group = data.groups[0];
-      state.selection.clear(); saveData(); renderAll();
-      toast(`Группа ${g} удалена`, { icon: 'i-trash', tone: 'warn', duration: 6500, action: { label: 'Отменить', cb: undo } });
-    } }
-  });
+function pad2(n) { return String(n).padStart(2, '0'); }
+function dateToStr(d) { return pad2(d.getDate()) + '.' + pad2(d.getMonth() + 1) + '.' + d.getFullYear(); }
+function shortDate(d) { return pad2(d.getDate()) + '.' + pad2(d.getMonth() + 1); }
+function dateOnly(d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); }
+function addDays(d, n) { const x = new Date(d); x.setDate(x.getDate() + n); return x; }
+function mondayOf(d) { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); return addDays(x, -((x.getDay() + 6) % 7)); }
+function weekMonday() { return mondayOf(new Date()); }
+function fallbackMonday() { const n = new Date(); return n.getDay() === 0 ? addDays(mondayOf(n), 7) : mondayOf(n); }
+function getTodayString() { return dateToStr(new Date()); }
+function safeDecode(s) { try { return decodeURIComponent(s); } catch (e) { return s; } }
+
+function formatDateShort(ts) {
+    const d = new Date(ts);
+    return shortDate(d) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
 }
 
-/* ---------- Тема / настройки ---------- */
-const darkMQ = matchMedia('(prefers-color-scheme: dark)');
-function applyTheme() {
-  const resolved = prefs.theme === 'auto' ? (darkMQ.matches ? 'dark' : 'light') : prefs.theme;
-  document.documentElement.dataset.theme = resolved;
-  document.documentElement.dataset.accent = prefs.accent;
-  $('#metaTheme').content = resolved === 'dark' ? '#0b1020' : '#f4f2ea';
-  $('#btnTheme use').setAttribute('href', resolved === 'dark' ? '#i-sun' : '#i-moon');
-  $('#btnTheme').setAttribute('aria-label', resolved === 'dark' ? 'Включить светлую тему' : 'Включить тёмную тему');
-  document.body.dataset.density = prefs.density;
-}
-function openSheet() {
-  syncControls(); renderGroupsList(); renderBells();
-  $('#installHint').textContent = installHintText();
-  $('#sheetScrim').classList.add('show');
-  $('#sheet').classList.add('show');
-  $('#sheet').setAttribute('aria-hidden', 'false');
-  document.body.classList.add('locked', 'sheet-open');
-  setTimeout(() => $('#btnCloseSheet').focus(), 120);
-}
-function closeSheet() {
-  $('#sheetScrim').classList.remove('show');
-  $('#sheet').classList.remove('show');
-  $('#sheet').setAttribute('aria-hidden', 'true');
-  document.body.classList.remove('sheet-open');
-  if (!document.body.classList.contains('drawer-open')) document.body.classList.remove('locked');
-}
-function toggleEdit() {
-  state.editMode = !state.editMode;
-  state.selection.clear();
-  if (state.editMode && !state.editHintShown) {
-    state.editHintShown = true;
-    toast('Режим правки: добавляй, удаляй и меняй пары местами', { icon: 'i-pen', tone: 'info', duration: 4000 });
-  }
-  renderAll();
+function formatAgo(ts) {
+    const diff = Date.now() - ts;
+    if (diff < 60000) return 'только что';
+    if (diff < 3600000) return Math.floor(diff / 60000) + ' мин назад';
+    return formatDateShort(ts);
 }
 
-/* ---------- PWA ---------- */
-let swReg = null, deferredPrompt = null, hadController = false, refreshing = false;
-const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
-function installHintText() {
-  if (isIOS) return 'На iPhone: открой в Safari → «Поделиться» → «На экран „Домой“».';
-  if (deferredPrompt) return 'Нажми кнопку выше — приложение появится на рабочем столе и будет работать офлайн.';
-  return 'Если кнопка неактивна, установи через меню браузера: «Установить приложение» / «Добавить на главный экран».';
+function formatMins(m) {
+    if (m < 60) return m + ' мин';
+    const h = Math.floor(m / 60), mm = m % 60;
+    return h + ' ч' + (mm ? ' ' + mm + ' мин' : '');
 }
-async function doInstall() {
-  if (!deferredPrompt) { toast(installHintText(), { icon: 'i-info', tone: 'info', duration: 6000 }); return; }
-  deferredPrompt.prompt();
-  const r = await deferredPrompt.userChoice;
-  if (r.outcome === 'accepted') toast('Устанавливаю…', { icon: 'i-download' });
-  deferredPrompt = null; $('#btnInstall').hidden = true;
+
+function agoText() {
+    if (demoMode) return 'демо-данные';
+    if (lastUpdated) return formatAgo(lastUpdated);
+    return groupsList.length ? 'из кэша' : '—';
 }
-function showUpdateToast(reg) {
-  toast('Доступна новая версия приложения', {
-    icon: 'i-reset', tone: 'info', duration: 9000,
-    action: { label: 'Обновить', cb: () => { if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' }); } }
-  });
+
+/* ---------- Недели: разбор дат из названий файлов ---------- */
+
+function parseWeekRange(source) {
+    const s = String(source).replace(/\u00A0/g, ' ');
+    const norm = (d, mo, y) => {
+        d = +d; mo = +mo;
+        if (d < 1 || d > 31 || mo < 1 || mo > 12) return null;
+        let yy = y == null ? new Date().getFullYear() : +y;
+        if (yy < 100) yy += 2000;
+        return new Date(yy, mo - 1, d).getTime();
+    };
+    const m = s.match(/(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?\s*(?:[-–—]|по)\s*(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?/);
+    if (m) {
+        const a = norm(m[1], m[2], m[3] != null ? m[3] : m[6]);
+        const b = norm(m[4], m[5], m[6] != null ? m[6] : m[3]);
+        if (a != null && b != null && b >= a) {
+            const start = mondayOf(new Date(a));
+            return { start: start.getTime(), end: b };
+        }
+    }
+    const single = s.match(/(\d{1,2})\.(\d{1,2})\.(\d{2,4})/);
+    if (single) {
+        const a = norm(single[1], single[2], single[3]);
+        if (a != null) { const start = mondayOf(new Date(a)); return { start: start.getTime(), end: addDays(start, 5).getTime() }; }
+    }
+    const singleNoYear = s.match(/(?:^|[^\d.])(\d{1,2})\.(\d{1,2})(?![\d.])/);
+    if (singleNoYear) {
+        const a = norm(singleNoYear[1], singleNoYear[2], null);
+        if (a != null) { const start = mondayOf(new Date(a)); return { start: start.getTime(), end: addDays(start, 5).getTime() }; }
+    }
+    return null;
 }
-async function registerSW() {
-  if (!('serviceWorker' in navigator) || !/^https?:$/.test(location.protocol)) return;
-  try {
-    hadController = !!navigator.serviceWorker.c
+
+function currentWeek() {
+    const w = weeks.find(x => x.key === activeWeekKey);
+    if (w) return w;
+    const start = fallbackMonday();
+    return { key: 'fallback', start: start.getTime(), end: addDays(start, 5).getTime(), label: '' };
+}
+
+function autoWeekKey() {
+    const t = dateOnly(new Date());
+    let w = weeks.find(x => t >= x.start && t <= x.end);
+    if (!w) w = weeks.find(x => x.start > t);
+    if (!w) w = weeks[weeks.length - 1];
+    return w ? w.key : null;
+}
+
+function setActiveWeek(key) {
+    const w = weeks.find(x => x.key === key);
+    if (!w) return;
+    activeWeekKey = w.key;
+    sheets = w.sheets;
+    groupsDatabase = w.db;
+    groupsList = w.groups;
+    const savedName = localStorage.getItem('selectedGroupName');
+    let idx = groupsList.findIndex(g => g.name === savedName);
+    if (idx === -1) idx = 0;
+    selectedGroupIndex = idx;
+    if (groupsList[idx]) localStorage.setItem('selectedGroupName', groupsList[idx].name);
+    const cur = groupsList[idx];
+    if (cur && courseFilter !== 'all' && String(cur.course) !== courseFilter) courseFilter = String(cur.course);
+    if (courseFilter !== 'all' && !groupsList.some(g => String(g.course) === courseFilter)) courseFilter = 'all';
+}
+
+/* ---------- Темы ---------- */
+
+function currentTheme() {
+    const t = localStorage.getItem('theme');
+    return (t === 'light' || t === 'oled') ? t : 'dark';
+}
+
+function applyTheme(theme) {
+    theme = theme || currentTheme();
+    document.body.classList.toggle('light', theme === 'light');
+    document.body.classList.toggle('oled', theme === 'oled');
+    const meta = document.getElementById('meta-theme');
+    if (meta) meta.setAttribute('content', theme === 'light' ? '#FFFFFF' : (theme === 'oled' ? '#000000' : '#1C1B1F'));
+}
+
+/* ---------- iOS-подсказка ---------- */
+
+function initIOSHint() {
+    const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const standalone = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) ||
+        navigator.standalone === true;
+    const hint = document.getElementById('ios-hint');
+    if (isIOS && !standalone && localStorage.getItem('iosHintDismissed') !== '1') {
+        hint.classList.add('show');
+    }
+    document.getElementById('ios-hint-close').addEventListener('click', () => {
+        hint.classList.remove('show');
+        localStorage.setItem('iosHintDismissed', '1');
+    });
+}
+
+/* ---------- Вкладки и вид ---------- */
+
+function switchTab(tab) {
+    currentTab = tab;
+    document.querySelectorAll('.nav-item').forEach(el => el.classList.toggle('active', el.dataset.tab === tab));
+    document.getElementById('view-toggle').style.display = tab === 'schedule' ? 'inline-block' : 'none';
+    renderCurrentTab();
+}
+
+function toggleView() {
+    if (currentTab !== 'schedule') return;
+    currentViewMode = currentViewMode === 'day' ? 'week' : 'day';
+    localStorage.setItem('viewMode', currentViewMode);
+    renderSchedule();
+}
+
+function renderCurrentTab() {
+    if (currentTab === 'schedule') renderSchedule();
+    else if (currentTab === 'attendance') renderAttendance();
+    else if (currentTab === 'settings') renderSettings();
+}
+
+/* ---------- Курс ---------- */
+
+function detectCourse(groupName, now) {
+    now = now || new Date();
+    const m = groupName.match(/\d+/);
+    if (!m) return 0;
+    const last = parseInt(m[0].charAt(m[0].length - 1), 10);
+    const startYear = now.getMonth() >= 8 ? now.getFullYear() : now.getFullYear() - 1;
+    let course = (startYear % 10) - last + 1;
+    if (course <= 0) course += 10;
+    return (course >= 1 && course <= 4) ? course : 0;
+}
+
+/* ---------- Загрузка и парсинг ---------- */
+
+function parseWorkbook(arrayBuffer, target) {
+    const wb = XLSX.read(arrayBuffer, { type: 'array' });
+    for (const sheetName of wb.SheetNames) {
+        const rawData = XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { header: 1, defval: '' });
+        let sheetId = -1;
+        rawData.forEach((row, rowIndex) => {
+            row.forEach((cell, colIndex) => {
+                if (typeof cell !== 'string') return;
+                const name = cell.trim();
+                if (name.length > 2 && /^\d{3}\s+[А-ЯЁA-Z]{2,4}/.test(name) && !target.db[name]) {
+                    if (sheetId === -1) sheetId = target.sheets.push(rawData) - 1;
+                    target.db[name] = { sheetId: sheetId, rowIndex: rowIndex, colIndex: colIndex };
+                    target.list.push({ name: name, course: detectCourse(name) });
+                }
+            });
+        });
+    }
+}
+
+async function refreshSchedules() {
+    if (isRefreshing) return;
+    isRefreshing = true;
+    updateRefreshUI();
+    try {
+        const res = await fetch(PROXY + encodeURIComponent(SITE_URL));
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const fromCache = res.headers.get('X-From-Cache') === '1';
+        const html = await res.text();
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+
+        const fileInfos = [];
+        doc.querySelectorAll('a[href]').forEach(link => {
+            const href = link.getAttribute('href') || '';
+            const low = href.toLowerCase();
+            if (!(low.includes('.xlsx') || low.includes('.xls'))) return;
+            const full = href.startsWith('http') ? href : BASE_URL + href;
+            if (fileInfos.some(f => f.url === full)) return;
+            const range = parseWeekRange(safeDecode(full) + ' ' + (link.textContent || ''));
+            fileInfos.push({ url: full, start: range ? range.start : null, end: range ? range.end : null });
+        });
+        if (!fileInfos.length) throw new Error('На странице не найдено файлов расписания');
+
+        const today0 = dateOnly(new Date());
+        const dated = fileInfos.filter(f => f.start != null).sort((a, b) => b.start - a.start);
+        const recent = dated.filter(f => f.start >= today0 - 21 * DAY_MS && f.start <= today0 + 35 * DAY_MS);
+        let pool = recent.length ? recent : dated.slice(0, 8);
+        pool = pool.concat(fileInfos.filter(f => f.start == null)).slice(0, 16);
+        if (!pool.length) pool = fileInfos.slice(0, 16);
+
+        const results = await Promise.allSettled(pool.map(async f => {
+            const r = await fetch(PROXY + encodeURIComponent(f.url));
+            if (!r.ok) throw new Error('HTTP ' + r.status + ' для ' + f.url);
+            const lm = r.headers.get('Last-Modified');
+            const buf = await r.arrayBuffer();
+            return { buf: buf, lm: lm };
+        }));
+
+        const weekMap = new Map();
+        results.forEach((r, i) => {
+            if (r.status !== 'fulfilled') { console.warn('Ошибка загрузки файла', r.reason); return; }
+            const f = pool[i];
+            let start = f.start, end = f.end;
+            if (start == null && r.value.lm) {
+                const d = new Date(r.value.lm);
+                if (!isNaN(d.getTime())) { const m = mondayOf(d); start = m.getTime(); end = addDays(m, 5).getTime(); }
+            }
+            const key = start != null ? String(start) : 'nodate';
+            if (!weekMap.has(key)) weekMap.set(key, { key: key, start: start, end: end, sheets: [], db: {}, list: [] });
+            try { parseWorkbook(r.value.buf, weekMap.get(key)); }
+            catch (e) { console.warn('Ошибка парсинга файла', e); }
+        });
+
+        let newWeeks = [...weekMap.values()].filter(w => w.list.length);
+        if (!newWeeks.length) throw new Error('Не удалось распознать ни одной группы');
+
+        newWeeks.forEach(w => {
+            w.groups = w.list.sort((a, b) =>
+                (a.course || 99) - (b.course || 99) || a.name.localeCompare(b.name, 'ru'));
+            delete w.list;
+            if (w.start == null) {
+                const m = fallbackMonday();
+                w.start = m.getTime();
+                w.end = addDays(m, 5).getTime();
+                w.label = 'Без даты';
+            } else {
+                if (w.end == null) w.end = addDays(new Date(w.start), 5).getTime();
+                w.label = shortDate(new Date(w.start)) + ' – ' + shortDate(new Date(w.end));
+            }
+        });
+        newWeeks.sort((a, b) => a.start - b.start);
+        weeks = newWeeks;
+        demoMode = false;
+        showTodayOverride = false;
+
+        if (fromCache) {
+            statusBanner = { type: 'warn', text: 'Нет сети — показано расписание из кэша браузера.' };
+        } else {
+            lastUpdated = Date.now();
+            statusBanner = null;
+            saveSnapshot();
+        }
+
+        setActiveWeek(autoWeekKey());
+        switchTab(currentTab);
+    } catch (e) {
+        console.warn('Обновление не удалось:', e);
+        if (groupsList.length && !demoMode) {
+            statusBanner = {
+                type: 'warn',
+                text: 'Не удалось обновить расписание. Показаны сохранённые данные' +
+                    (lastUpdated ? ' от ' + formatDateShort(lastUpdated) : '') + '.'
+            };
+            renderCurrentTab();
+        } else {
+            enableDemoMode();
+        }
+    } finally {
+        isRefreshing = false;
+        updateRefreshUI();
+        updateUpdatedLabel();
+    }
+}
+
+function enableDemoMode() {
+    demoMode = true;
+    const m = fallbackMonday();
+    weeks = [{
+        key: 'demo',
+        start: m.getTime(),
+        end: addDays(m, 5).getTime(),
+        label: 'Демо',
+        sheets: [[
+            ['День', 'Пара', 'Время', 'Группа'],
+            ['ПОНЕДЕЛЬНИК', '1', '8:30 - 9:15', 'Демо-предмет', 'Боцман А.Д.', '305'],
+            ['ВТОРНИК', '2', '10:30 - 11:15', 'Демо-предмет', 'Сологуб И.М.', '406']
+        ]],
+        db: { '224 СА (Демо)': { sheetId: 0, rowIndex: 1, colIndex: 3 } },
+        groups: [{ name: '224 СА (Демо)', course: 2 }]
+    }];
+    statusBanner = { type: 'error', text: 'Сайт колледжа временно недоступен. Показано демо-расписание.' };
+    setActiveWeek('demo');
+    switchTab(currentTab);
+}
+
+/* ---------- Снапшот ---------- */
+
+function packWeek(w) {
+    return {
+        key: w.key, start: w.start, end: w.end, label: w.label, sheets: w.sheets,
+        groups: w.groups.map(g => {
+            const ref = w.db[g.name];
+            return { name: g.name, course: g.course, sheetId: ref.sheetId, rowIndex: ref.rowIndex, colIndex: ref.colIndex };
+        })
+    };
+}
+
+function saveSnapshot() {
+    try {
+        localStorage.setItem('scheduleCache', JSON.stringify({ v: 5, t: lastUpdated, activeWeekKey: activeWeekKey, weeks: weeks.map(packWeek) }));
+    } catch (e) {
+        try {
+            const w = weeks.find(x => x.key === activeWeekKey);
+            localStorage.setItem('scheduleCache', JSON.stringify({ v: 5, t: lastUpdated, activeWeekKey: activeWeekKey, weeks: w ? [packWeek(w)] : [] }));
+        } catch (e2) { console.warn('Кэш расписания не сохранён:', e2); }
+    }
+}
+
+function loadSnapshot() {
+    try {
+        const raw = localStorage.getItem('scheduleCache');
+        if (!raw) return false;
+        const data = JSON.parse(raw);
+        if (!data || !Array.isArray(data.weeks) || !data.weeks.length) return false;
+        weeks = [];
+        data.weeks.forEach(w => {
+            if (!w || !Array.isArray(w.sheets) || !Array.isArray(w.groups)) return;
+            const db = {};
+            const groups = [];
+            w.groups.forEach(g => {
+                if (!g || typeof g.name !== 'string' || !w.sheets[g.sheetId]) return;
+                db[g.name] = { sheetId: g.sheetId, rowIndex: g.rowIndex, colIndex: g.colIndex };
+                groups.push({ name: g.name, course: g.course || 0 });
+            });
+            if (!groups.length) return;
+            weeks.push({ key: String(w.key), start: w.start, end: w.end, label: w.label || '', sheets: w.sheets, db: db, groups: groups });
+        });
+        if (!weeks.length) return false;
+        lastUpdated = typeof data.t === 'number' ? data.t : null;
+        const key = data.activeWeekKey && weeks.some(w => w.key === String(data.activeWeekKey)) ? String(data.activeWeekKey) : autoWeekKey();
+        setActiveWeek(key);
+        return true;
+    } catch (e) { return false; }
+}
+
+/* ---------- Выбор группы ---------- */
+
+function selectGroup(i) {
+    if (!groupsList[i]) return;
+    selectedGroupIndex = i;
+    localStorage.setItem('selectedGroupName', groupsList[i].name);
+    const byCourse = loadJSON('lastGroupByCourse', {});
+    byCourse[String(groupsList[i].course)] = groupsList[i].name;
+    try { localStorage.setItem('lastGroupByCourse', JSON.stringify(byCourse)); } catch (e) {}
+    const old = document.getElementById('groups-row');
+    if (old) {
+        old.replaceWith(renderGroupsRow());
+        scrollActiveGroupIntoView();
+    }
+    renderScheduleResults();
+}
+
+function renderGroupsRow() {
+    const row = document.createElement('div');
+    row.className = 'groups-row';
+    row.id = 'groups-row';
+    const list = groupsList
+        .map((g, i) => ({ g: g, i: i }))
+        .filter(x => courseFilter === 'all' || String(x.g.course) === courseFilter);
+    if (!list.length) {
+        row.innerHTML = '<div class="groups-empty">Нет групп этого курса</div>';
+        return row;
+    }
+    list.forEach(x => {
+        const b = document.createElement('button');
+        b.className = 'group-pill' + (x.i === selectedGroupIndex ? ' active' : '');
+        b.textContent = x.g.name;
+        b.addEventListener('click', () => selectGroup(x.i));
+        row.appendChild(b);
+    });
+    return row;
+}
+
+function scrollActiveGroupIntoView() {
+    const row = document.getElementById('groups-row');
+    if (!row) return;
+    const active = row.querySelector('.group-pill.active');
+    if (!active) return;
+    row.scrollLeft = Math.max(0, active.offsetLeft - (row.clientWidth - active.clientWidth) / 2);
+}
+
+/* ---------- Баннер ---------- */
+
+function makeBanner(b) {
+    const div = document.createElement('div');
+    div.className = 'banner ' + b.type;
+    div.innerHTML = '<span>' + esc(b.text) + '</span><button class="btn banner-retry">Повторить</button>';
+    div.querySelector('.banner-retry').addEventListener('click', () => refreshSchedules());
+    return div;
+}
+
+/* ---------- Недели: чипы ---------- */
+
+function renderWeeksRow() {
+    const row = document.createElement('div');
+    row.className = 'weeks-row';
+    row.id = 'weeks-row';
+    const t = dateOnly(new Date());
+    weeks.forEach(w => {
+        const b = document.createElement('button');
+        const isCurrent = t >= w.start && t <= w.end;
+        const isPast = w.end < t;
+        b.className = 'week-chip' + (w.key === activeWeekKey ? ' active' : '') + (isPast ? ' past' : '');
+        b.innerHTML = '<span class="week-range">' + esc(w.label) + '</span>' +
+            (isCurrent ? '<span class="week-badge">Актуально</span>' : '');
+        b.addEventListener('click', () => {
+            if (w.key === activeWeekKey) return;
+            setActiveWeek(w.key);
+            showTodayOverride = false;
+            renderSchedule();
+        });
+        row.appendChild(b);
+    });
+    return row;
+}
+
+function scrollActiveWeekIntoView() {
+    const row = document.getElementById('weeks-row');
+    if (!row) return;
+    const active = row.querySelector('.week-chip.active');
+    if (!active) return;
+    row.scrollLeft = Math.max(0, active.offsetLeft - (row.clientWidth - active.clientWidth) / 2);
+}
+
+/* ---------- Курсовые чипы + поиск ---------- */
+
+function visibleLessons(lessons) {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return lessons;
+    return lessons.filter(l =>
+        l.subject.toLowerCase().includes(q) ||
+        l.teacher.toLowerCase().includes(q) ||
+        l.room.toLowerCase().includes(q));
+}
+
+function renderCourseChips() {
+    const wrap = document.createElement('div');
+    wrap.className = 'chips-row';
+    const items = [['1', '1 курс'], ['2', '2 курс'], ['3', '3 курс'], ['4', '4 курс'], ['bells', 'Звонки'], ['all', 'Все']];
+    items.forEach(item => {
+        const val = item[0], label = item[1];
+        const chip = document.createElement('button');
+        chip.className = 'course-chip' + (courseFilter === val ? ' active' : '');
+        chip.textContent = label;
+        chip.addEventListener('click', () => {
+            if (val === 'bells') { openBells(); return; }
+            courseFilter = val;
+            localStorage.setItem('courseFilter', val);
+            if (val !== 'all') {
+                const cur = groupsList[selectedGroupIndex];
+                if (!cur || String(cur.course) !== val) {
+                    const byCourse = loadJSON('lastGroupByCourse', {});
+                    let idx = -1;
+                    if (byCourse[val]) idx = groupsList.findIndex(g => g.name === byCourse[val] && String(g.course) === val);
+                    if (idx === -1) idx = groupsList.findIndex(g => String(g.course) === val);
+                    if (idx !== -1) {
+                        selectedGroupIndex = idx;
+                        localStorage.setItem('selectedGroupName', groupsList[idx].name);
+                    }
+                }
+            }
+            renderSchedule();
+        });
+        wrap.appendChild(chip);
+    });
+    return wrap;
+}
+
+function renderSearchRow() {
+    const row = document.createElement('div');
+    row.className = 'search-row';
+    row.innerHTML = '<input type="search" id="schedule-search" class="search-input" placeholder="Поиск: предмет, преподаватель, аудитория">';
+    const input = row.querySelector('input');
+    input.value = searchQuery;
+    input.addEventListener('input', () => {
+        searchQuery = input.value;
+        renderScheduleResults();
+    });
+    return row;
+}
+
+/* ---------- Расписание ---------- */
+
+function renderSchedule() {
+    if (!groupsList.length) return;
+    const content = document.getElementById('content');
+    content.innerHTML = '';
+    if (statusBanner) content.appendChild(makeBanner(statusBanner));
+    if (weeks.length) {
+        content.appendChild(renderWeeksRow());
+        const aw = weeks.find(w => w.key === activeWeekKey);
+        if (aw && aw.end < dateOnly(new Date()) && !demoMode) {
+            const note = document.createElement('div');
+            note.className = 'week-note';
+            note.textContent = 'Показана прошедшая неделя — новая ещё не опубликована на сайте колледжа.';
+            content.appendChild(note);
+        }
+    }
+    content.appendChild(renderCourseChips());
+    content.appendChild(renderGroupsRow());
+    content.appendChild(renderSearchRow());
+    const results = document.createElement('div');
+    results.id = 'schedule-results';
+    content.appendChild(results);
+    renderScheduleResults();
+    requestAnimationFrame(() => { scrollActiveWeekIntoView(); scrollActiveGroupIntoView(); });
+}
+
+function renderScheduleResults() {
+    closeMenus();
+    const results = document.getElementById('schedule-results');
+    if (!results) return;
+    const group = groupsList[selectedGroupIndex];
+    const g = group ? groupsDatabase[group.name] : null;
+    const rawData = g ? sheets[g.sheetId] : null;
+    if (!rawData) return;
+    results.innerHTML = '';
+    if (currentViewMode === 'day') renderDayView(results, rawData, g);
+    else renderWeekView(results, rawData, g);
+}
+
+function parseTimeRanges(timeStr) {
+    const re = /(\d{1,2}):(\d{2})\s*[-–—]\s*(\d{1,2}):(\d{2})/g;
+    const ranges = [];
+    let m;
+    while ((m = re.exec(String(timeStr))) !== null) {
+        ranges.push({
+            start: parseInt(m[1], 10) * 60 + parseInt(m[2], 10),
+            end: parseInt(m[3], 10) * 60 + parseInt(m[4], 10)
+        });
+    }
+    return ranges;
+}
+
+function renderDayView(content, rawData, g) {
+    const w = currentWeek();
+    const start = new Date(w.start);
+    const now = new Date();
+    const nowMin = now.getHours() * 60 + now.getMinutes();
+    const today0 = dateOnly(now);
+    const searching = searchQuery.trim().length > 0;
+
+    const days = [];
+    for (let i = 0; i < 6; i++) {
+        const date = addDays(start, i);
+        const lessons = findLessons(rawData, g.rowIndex, g.colIndex, WEEK_DAYS[i]);
+        if (lessons.length) days.push({ date: date, t: date.getTime(), lessons: lessons, label: WEEK_DAYS[i] });
+    }
+    if (!days.length) {
+        content.insertAdjacentHTML('beforeend', '<div class="empty-msg">На этой неделе пар нет</div>');
+        return;
+    }
+
+    const todayEntry = days.find(d => d.t === today0);
+    let chosen = null, suffix = '';
+
+    if (todayEntry) {
+        const allEnded = todayEntry.lessons.every(l => {
+            const r = parseTimeRanges(l.time);
+            return r.length > 0 && r.every(x => x.end <= nowMin);
+        });
+        if (!allEnded || showTodayOverride || searching) {
+            chosen = todayEntry;
+        } else {
+            const link = document.createElement('button');
+            link.className = 'show-today';
+            link.textContent = 'Пары на сегодня закончились — показать сегодня';
+            link.addEventListener('click', () => { showTodayOverride = true; renderScheduleResults(); });
+            content.appendChild(link);
+            chosen = days.find(d => d.t > today0) || null;
+            if (!chosen) {
+                content.insertAdjacentHTML('beforeend', '<div class="empty-msg">На этой неделе пар больше нет 🎉</div>');
+                return;
+            }
+            if (chosen.t === today0 + DAY_MS) suffix = ' (завтра)';
+        }
+    } else {
+        chosen = days.find(d => d.t >= today0) || days[0];
+        if (chosen.t === today0 + DAY_MS) suffix = ' (завтра)';
+    }
+
+    appendDayBlock(content, chosen.label + suffix, chosen.lessons, chosen.date, chosen.t === today0, nowMin);
+}
+
+function renderWeekView(content, rawData, g) {
+    const start = new Date(currentWeek().start);
+    const todayStr = getTodayString();
+    const now = new Date();
+    const nowMin = now.getHours() * 60 + now.getMinutes();
+    let hasAny = false;
+    WEEK_DAYS.forEach((dayName, i) => {
+        const date = addDays(start, i);
+        const lessons = findLessons(rawData, g.rowIndex, g.colIndex, dayName);
+        if (lessons.length) {
+            hasAny = true;
+            appendDayBlock(content, dayName, lessons, date, dateToStr(date) === todayStr, nowMin);
+        }
+    });
+    if (!hasAny) content.insertAdjacentHTML('beforeend', '<div class="empty-msg">На этой неделе пар нет</div>');
+}
+
+function appendDayBlock(content, label, lessons, dateObj, isToday, nowMin) {
+    const shown = visibleLessons(lessons);
+    if (!shown.length) return;
+    const block = document.createElement('div');
+    block.className = 'day-block';
+    block.innerHTML = '<div class="day-title ' + (isToday ? 'today' : '') + '">' + esc(label) +
+        ' <span class="day-date">· ' + shortDate(dateObj) + '</span></div>';
+    let nextMarked = false;
+    lessons.forEach(l => {
+        let st = null;
+        if (isToday) {
+            const ranges = parseTimeRanges(l.time);
+            if (ranges.length) {
+                const start = Math.min.apply(null, ranges.map(r => r.start));
+                const end = Math.max.apply(null, ranges.map(r => r.end));
+                if (nowMin >= start && nowMin < end) st = { state: 'now' };
+                else if (start > nowMin && !nextMarked) { st = { state: 'next', mins: start - nowMin }; nextMarked = true; }
+            }
+        }
+        if (shown.includes(l)) block.appendChild(createLessonCard(l, dateObj, isToday, st));
+    });
+    content.appendChild(block);
+}
+
+function createLessonCard(l, dateObj, isToday, st) {
+    const card = document.createElement('div');
+    card.className = 'lesson-card' + (isToday ? ' today' : '') + (st && st.state === 'now' ? ' now' : '');
+
+    const uniqueId = dateToStr(dateObj) + '_' + l.subject + '_' + l.time + '_' + l.num;
+    const record = attendanceData[uniqueId];
+
+    let statusIcon = '⚪', statusColor = 'var(--text-muted)';
+    if (record === 'present') { statusIcon = '✅'; statusColor = 'var(--success)'; }
+    else if (record === 'half') { statusIcon = '🟡'; statusColor = 'var(--warning)'; }
+    else if (record === 'absent') { statusIcon = '❌'; statusColor = 'var(--danger)'; }
+
+    let chip = '';
+    if (st && st.state === 'now') chip = '<span class="chip chip-now">идёт сейчас</span>';
+    else if (st && st.state === 'next') chip = '<span class="chip chip-next">через ' + formatMins(st.mins) + '</span>';
+
+    const timeParts = String(l.time).split('/').map(s => s.trim()).filter(Boolean);
+    const timeHtml = timeParts.map(t => '<span>' + esc(t) + '</span>').join('');
+    const numLabel = /^\d+$/.test(String(l.num)) ? 'Пара ' + l.num : '•';
+    const metaHtml = l.teacher ? '<div class="lesson-meta"><span class="lesson-teacher">' + esc(l.teacher) + '</span></div>' : '';
+
+    card.innerHTML = `
+        <div class="lesson-time-block">
+            <div class="lesson-num">${esc(numLabel)}</div>
+            <div class="lesson-time">${timeHtml}</div>
+        </div>
+        <div class="lesson-info">
+            <div class="lesson-subject">${esc(l.subject)} ${chip}</div>
+            ${metaHtml}
+        </div>
+        <div class="lesson-side">
+            ${l.room ? `<span class="room-badge">${esc(l.room)}</span>` : ''}
+            <button class="attendance-btn" style="color: ${statusColor}" aria-label="Отметить посещение за ${dateToStr(dateObj)}">${statusIcon}</button>
+        </div>
+    `;
+
+    const btn = card.querySelector('.attendance-btn');
+    btn.addEventListener('click', () => openStatusMenu(btn, uniqueId, dateObj, isToday, l.subject));
+    return card;
+}
+
+/* ---------- Меню статуса + подтверждение для других дней ---------- */
+
+function closeMenus() {
+    document.querySelectorAll('.menu-backdrop').forEach(el => el.remove());
+}
+
+function applyStatus(uniqueId, val) {
+    if (val) attendanceData[uniqueId] = val;
+    else delete attendanceData[uniqueId];
+    saveAttendance();
+    if (navigator.vibrate) { try { navigator.vibrate(10); } catch (e) {} }
+    renderScheduleResults();
+}
+
+function confirmStatusChange(uniqueId, val, dateObj, subject) {
+    const labels = { present: ['✅', 'Посещено'], half: ['🟡', 'Половина'], absent: ['❌', 'Пропущено'] };
+    const info = val ? labels[val] : ['⚪', 'Убрать отметку'];
+    openModal('Подтверждение изменения', `
+        <div class="confirm-card">
+            <div class="confirm-date">${dateToStr(dateObj)} · ${DAYS[dateObj.getDay()]}</div>
+            <div class="confirm-lesson">${esc(subject)}</div>
+            <div class="confirm-status">${info[0]} ${info[1]}</div>
+        </div>
+        <div class="modal-note">Это не сегодняшний день — подтвердите изменение отметки.</div>`);
+    modalButton('Отмена', false, closeModal);
+    modalButton('Подтвердить', true, () => { applyStatus(uniqueId, val); closeModal(); });
+}
+
+function openStatusMenu(anchor, uniqueId, dateObj, isToday, subject) {
+    closeMenus();
+    const backdrop = document.createElement('div');
+    backdrop.className = 'menu-backdrop';
+    const menu = document.createElement('div');
+    menu.className = 'status-menu';
+
+    const items = [
+        ['present', '✔️', 'Посещено'],
+        ['half', '🟡', 'Половина'],
+        ['absent', '❌', 'Пропущено'],
+        [null, '⚪', 'Убрать отметку']
+    ];
+    items.forEach(item => {
+        const val = item[0], icon = item[1], label = item[2];
+        const row = document.createElement('button');
+        row.className = 'status-item' + (attendanceData[uniqueId] === val && val !== null ? ' selected' : '');
+        row.innerHTML = '<span class="status-ico">' + icon + '</span><span>' + label + '</span>';
+        row.addEventListener('click', ev => {
+            ev.stopPropagation();
+            closeMenus();
+            if (isToday) applyStatus(uniqueId, val);
+            else confirmStatusChange(uniqueId, val, dateObj, subject);
+        });
+        menu.appendChild(row);
+    });
+
+    backdrop.appendChild(menu);
+    backdrop.addEventListener('click', closeMenus);
+    menu.addEventListener('click', ev => ev.stopPropagation());
+    document.body.appendChild(backdrop);
+
+    const r = anchor.getBoundingClientRect();
+    const mw = menu.offsetWidth, mh = menu.offsetHeight;
+    let left = Math.max(8, Math.min(r.right - mw, window.innerWidth - mw - 8));
+    let top = r.bottom + 6;
+    if (top + mh > window.innerHeight - 8) top = Math.max(8, r.top - mh - 6);
+    menu.style.left = left + 'px';
+    menu.style.top = top + 'px';
+}
+
+/* ---------- Посещаемость ---------- */
+
+function saveAttendance() {
+    try { localStorage.setItem('attendance', JSON.stringify(attendanceData)); }
+    catch (e) { console.warn('Не удалось сохранить посещаемость', e); }
+}
+
+function renderAttendance() {
+    const content = document.getElementById('content');
+    content.innerHTML = '<h2 class="page-title">Посещаемость</h2>';
+
+    const stats = {};
+    let totalPresent = 0, totalAll = 0;
+    for (const [key, status] of Object.entries(attendanceData)) {
+        const parts = key.split('_');
+        if (parts.length < 4) continue;
+        const subject = parts.slice(1, -2).join('_');
+        if (!stats[subject]) stats[subject] = { present: 0, total: 0 };
+        stats[subject].total++;
+        totalAll++;
+        if (status === 'present') { stats[subject].present += 1; totalPresent += 1; }
+        else if (status === 'half') { stats[subject].present += 0.5; totalPresent += 0.5; }
+    }
+
+    const subjects = Object.keys(stats).sort((a, b) => a.localeCompare(b, 'ru'));
+    if (!subjects.length) {
+        content.insertAdjacentHTML('beforeend', '<div class="empty-msg">Нет данных. Отметьте пары в расписании — на любой день недели.</div>');
+        return;
+    }
+
+    content.appendChild(makeStatsCard('Все предметы', totalPresent, totalAll));
+    subjects.forEach(sub => content.appendChild(makeStatsCard(sub, stats[sub].present, stats[sub].total)));
+}
+
+function makeStatsCard(title, present, total) {
+    const percent = total ? Math.round((present / total) * 100) : 0;
+    const color = percent >= attendanceThreshold ? 'var(--success)' : 'var(--danger)';
+    const card = document.createElement('div');
+    card.className = 'stats-card';
+    card.style.borderLeftColor = color;
+    card.innerHTML = `
+        <div class="stats-head">
+            <div class="stats-title">${esc(title)}</div>
+            <div class="stats-percent" style="color: ${color}">${percent}%</div>
+        </div>
+        <div class="stats-bar"><div class="stats-fill" style="background: ${color}; width: ${percent}%;"></div></div>
+        <div class="stats-meta">Посещено: ${present} из ${total}</div>`;
+    return card;
+}
+
+function resetAttendance() {
+    if (!confirm('Удалить всю историю посещаемости? Это действие нельзя отменить.')) return;
+    attendanceData = {};
+    saveAttendance();
+    renderCurrentTab();
+}
+
+/* ---------- Модальные окна ---------- */
+
+function openModal(title, bodyHtml) {
+    closeModal();
+    const overlay = document.createElement('div');
+    overlay.className = 'modal-overlay';
+    overlay.id = 'modal-overlay';
+    overlay.innerHTML = `
+        <div class="modal">
+            <h2 class="modal-title">${esc(title)}</h2>
+            <div class="modal-body">${bodyHtml}</div>
+            <div class="modal-actions" id="modal-actions"></div>
+        </div>`;
+    overlay.addEventListener('click', e => { if (e.target === overlay) closeModal(); });
+    document.body.appendChild(overlay);
+    return overlay;
+}
+
+function closeModal() {
+    const o = document.getElementById('modal-overlay');
+    if (o) o.remove();
+}
+
+function modalButton(label, primary, onClick) {
+    const b = document.createElement('button');
+    b.className = 'modal-btn' + (primary ? ' primary' : '');
+    b.textContent = label;
+    b.addEventListener('click', onClick);
+    document.getElementById('modal-actions').appendChild(b);
+    return b;
+}
+
+/* ---------- Звонки ---------- */
+
+function openBells() {
+    let rows = '';
+    BELLS.forEach(b => {
+        rows += `
+            <div class="bell-row">
+                <div class="bell-num">${b.num}</div>
+                <div class="bell-times"><span>${b.halves[0]}</span><span>${b.halves[1]}</span></div>
+            </div>`;
+    });
+    openModal('Расписание звонков', rows + '<div class="modal-note">5–6 пары указаны ориентировочно — сверяйтесь с таблицей колледжа.</div>');
+    modalButton('Закрыть', true, closeModal);
+}
+
+/* ---------- Настройки ---------- */
+
+function renderSettings() {
+    const content = document.getElementById('content');
+    const groupName = groupsList[selectedGroupIndex] ? groupsList[selectedGroupIndex].name : 'Не выбрана';
+    const weekLabel = currentWeek().label || '—';
+    content.innerHTML = `
+        <h2 class="page-title">Настройки</h2>
+        <div class="settings-group">
+            <div class="settings-title">Оформление</div>
+            <div class="settings-row settings-clickable" id="set-theme">
+                <span>Тема оформления</span><span class="settings-value">Выбрать →</span>
+            </div>
+        </div>
+        <div class="settings-group">
+            <div class="settings-title">Моя группа</div>
+            <div class="settings-row"><span>Текущая группа</span><span class="settings-value">${esc(groupName)}</span></div>
+            <div class="settings-row settings-clickable" id="set-group"><span>Сменить группу</span><span class="settings-value">Выбрать →</span></div>
+        </div>
+        <div class="settings-group">
+            <div class="settings-title">Посещаемость</div>
+            <div class="settings-row">
+                <span>Порог «хорошей» посещаемости, %</span>
+                <input type="number" id="set-threshold" class="num-input" min="0" max="100" value="${attendanceThreshold}">
+            </div>
+            <div class="settings-row settings-clickable" id="set-att-reset"><span>Сбросить историю посещаемости</span><span class="settings-danger">🗑️</span></div>
+        </div>
+        <div class="settings-group">
+            <div class="settings-title">Данные</div>
+            <div class="settings-row"><span>Неделя</span><span class="settings-value">${esc(weekLabel)}</span></div>
+            <div class="settings-row"><span>Обновлено</span><span class="settings-value" id="set-updated">${esc(agoText())}</span></div>
+            <div class="settings-row"><span>Загрузить расписание заново</span><button class="btn" id="set-refresh">🔄 Обновить</button></div>
+        </div>
+        <div class="settings-group">
+            <div class="settings-title">О приложении</div>
+            <div class="settings-row"><span>Версия</span><span class="settings-value">${APP_VERSION}</span></div>
+            <div class="settings-row"><span>Источник расписания</span><a class="settings-link" href="${SITE_URL}" target="_blank" rel="noopener">politech-nsk.ru</a></div>
+        </div>`;
+    document.getElementById('set-theme').addEventListener('click', openSettingsModal);
+    document.getElementById('set-group').addEventListener('click', openSettingsModal);
+    document.getElementById('set-att-reset').addEventListener('click', resetAttendance);
+    document.getElementById('set-refresh').addEventListener('click', () => refreshSchedules());
+    document.getElementById('set-threshold').addEventListener('change', e => {
+        let v = parseInt(e.target.value, 10);
+        if (!Number.isFinite(v)) v = 70;
+        attendanceThreshold = Math.min(100, Math.max(0, v));
+        e.target.value = attendanceThreshold;
+        localStorage.setItem('attThreshold', String(attendanceThreshold));
+    });
+}
+
+function openSettingsModal() {
+    pendingTheme = currentTheme();
+    pendingGroupIdx = selectedGroupIndex;
+
+    const themes = [
+        ['light', '☀️', 'Светлая'],
+        ['dark', '🌙', 'Тёмная'],
+        ['oled', '🖤', 'OLED / AMOLED']
+    ];
+    let themeHtml = '';
+    themes.forEach(t => {
+        themeHtml += `
+            <label class="theme-option" data-theme="${t[0]}">
+                <input type="radio" name="theme-choice" value="${t[0]}" ${pendingTheme === t[0] ? 'checked' : ''}>
+                <span class="theme-ico">${t[1]}</span><span>${t[2]}</span>
+            </label>`;
+    });
+
+    let options = '';
+    let curCourse = -1;
+    groupsList.forEach((g, i) => {
+        if (g.course !== curCourse) {
+            if (curCourse !== -1) options += '</optgroup>';
+            curCourse = g.course;
+            options += '<optgroup label="' + esc(g.course ? g.course + ' курс' : 'Другие') + '">';
+        }
+        options += '<option value="' + i + '"' + (i === pendingGroupIdx ? ' selected' : '') + '>' + esc(g.name) + '</option>';
+    });
+    if (curCourse !== -1) options += '</optgroup>';
+
+    openModal('Настройки', `
+        <div class="modal-section-title">Тема оформления</div>
+        <div id="theme-options">${themeHtml}</div>
+        <div class="modal-section-title">Моя группа</div>
+        <div class="modal-note">Выбранная группа будет автоматически открываться в приложении.</div>
+        <select id="modal-group" class="group-selector">${options}</select>
+    `);
+
+    document.querySelectorAll('#theme-options .theme-option').forEach(label => {
+        label.addEventListener('click', () => {
+            pendingTheme = label.dataset.theme;
+            document.querySelectorAll('#theme-options .theme-option').forEach(l =>
+                l.classList.toggle('selected', l === label));
+            const radio = label.querySelector('input');
+            if (radio) radio.checked = true;
+        });
+        if (label.dataset.theme === pendingTheme) label.classList.add('selected');
+    });
+    document.getElementById('modal-group').addEventListener('change', e => {
+        pendingGroupIdx = parseInt(e.target.value, 10) || 0;
+    });
+
+    modalButton('Закрыть', false, closeModal);
+    modalButton('Сохранить', true, () => {
+        localStorage.setItem('theme', pendingTheme);
+        applyTheme(pendingTheme);
+        if (Number.isInteger(pendingGroupIdx) && groupsList[pendingGroupIdx]) {
+            selectedGroupIndex = pendingGroupIdx;
+            localStorage.setItem('selectedGroupName', groupsList[pendingGroupIdx].name);
+            const cur = groupsList[pendingGroupIdx];
+            if (courseFilter !== 'all' && String(cur.course) !== courseFilter) courseFilter = String(cur.course);
+        }
+        closeModal();
+        renderCurrentTab();
+    });
+}
+
+/* ---------- Служебное ---------- */
+
+function updateRefreshUI() {
+    const btn = document.getElementById('refresh-btn');
+    if (btn) {
+        btn.classList.toggle('spinning', isRefreshing);
+        btn.disabled = isRefreshing;
+    }
+}
+
+function updateUpdatedLabel() {
+    const el = document.getElementById('updated-label');
+    if (el) {
+        el.textContent = demoMode ? 'Демо-режим'
+            : (lastUpdated ? 'Обновлено ' + formatAgo(lastUpdated)
+            : (groupsList.length ? 'Данные из кэша' : 'Загрузка…'));
+    }
+    const set = document.getElementById('set-updated');
+    if (set) set.textContent = agoText();
+}
+
+function tick() {
+    const today = getTodayString();
+    if (today !== lastDateStr) { lastDateStr = today; showTodayOverride = false; }
+    if (currentTab === 'schedule' && groupsList.length) renderScheduleResults();
+    updateUpdatedLabel();
+}
+
+/* ---------- Парсер расписания: устойчивое извлечение ФИО преподавателя ---------- */
+
+function cleanCell(v) {
+    return String(v == null ? '' : v)
+        .replace(/\u00A0/g, ' ')
+        .replace(/([А-ЯЁA-Z])\.\s+(?=[А-ЯЁA-Z]\.)/g, '$1.')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+const TEACHER_FULL = /^[А-ЯЁа-яё][а-яё\-]*(?:-[А-ЯЁ][а-яё\-]*)?\.?\s*[А-ЯЁ]\.[А-ЯЁ]\.?(?:\s*[,/]\s*[А-ЯЁа-яё][а-яё\-]*(?:-[А-ЯЁ][а-яё\-]*)?\.?\s*[А-ЯЁ]\.[А-ЯЁ]\.?)*$/;
+const TEACHER_INI_FIRST = /^[А-ЯЁ]\.[А-ЯЁ]\.?\s*[А-ЯЁа-яё][а-яё\-]*(?:-[А-ЯЁ][а-яё\-]*)?(?:\s*[,/]\s*[А-ЯЁ]\.[А-ЯЁ]\.?\s*[А-ЯЁа-яё][а-яё\-]*(?:-[А-ЯЁ][а-яё\-]*)?)*$/;
+const TEACHER_FULLNAME = /^[А-ЯЁ][а-яё]+\s+[А-ЯЁ][а-яё]{2,}\s+[А-ЯЁ][а-яё]{2,}$/;
+const SUBJECT_WORDS = /безопасност|культур|физическ|математ|истор|информат|философ|эконом|правов|психолог|педагог|хими|биолог|географ|литератур|русск|англ|язык|обеспеч|администр|сетев|маршрут|мдк|разговор|основы|управлен|охран|труд|электив/i;
+const TEACHER_PART = /[А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)?\.?\s*[А-ЯЁ]\.[А-ЯЁ]\.?/;
+const TEACHER_PART_INI = /[А-ЯЁ]\.[А-ЯЁ]\.?\s*[А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)?/;
+
+function isTeacherText(t) {
+    if (TEACHER_FULL.test(t) || TEACHER_INI_FIRST.test(t)) return true;
+    return TEACHER_FULLNAME.test(t) && !SUBJECT_WORDS.test(t);
+}
+
+function isRoomText(t) {
+    return /^[0-9]{1,4}[а-яА-Яa-zA-Z]?$/.test(t) ||
+        /^[0-9]{1,3}\/[0-9]$/.test(t) ||
+        (t.length <= 14 && /зал|ауд|спорт/i.test(t));
+}
+
+function looksLikePerson(t) {
+    return /[А-ЯЁ]\.\s*[А-ЯЁ]\.?/.test(t) ||
+        /^[А-ЯЁ]\./.test(t) ||
+        /^[А-ЯЁ][а-яё]+\s+[А-ЯЁ][а-яё]/.test(t);
+}
+
+function findLessons(rawData, startRow, groupCol, targetDayName) {
+    const lessons = [];
+    let isCurrentDay = false;
+    const timeRegex = /\d{1,2}:\d{2}\s*[-–—]\s*\d{1,2}:\d{2}/g;
+
+    const rowDay = row => DAYS.find(d =>
+        row.slice(0, 5).map(c => typeof c === 'string' ? c : '').join(' ').toUpperCase().includes(d));
+
+    const windowTexts = row => {
+        const out = [];
+        const end = Math.min(groupCol + 4, row.length - 1);
+        for (let c = groupCol; c <= end; c++) {
+            const t = cleanCell(row[c]);
+            if (t) out.push(t);
+        }
+        return [...new Set(out)];
+    };
+
+    const classify = texts => {
+        let teacher = '', room = '';
+        const leftovers = [];
+        for (const text of texts) {
+            if (isTeacherText(text)) { if (!teacher) teacher = text; continue; }
+
+            let rest = text;
+            const tm = text.match(TEACHER_PART) || text.match(TEACHER_PART_INI);
+            if (tm) {
+                if (!teacher) teacher = tm[0];
+                rest = cleanCell(text.replace(tm[0], ' '))
+                    .replace(/^[\s,;.\-–—\/]+/, '')
+                    .replace(/[\s,;\/\-–—]+$/, '');
+            }
+            if (!rest) continue;
+            if (/\d{1,2}:\d{2}\s*[-–—]\s*\d{1,2}:\d{2}/.test(rest)) continue;
+            if (isRoomText(rest)) { if (!room) room = rest; continue; }
+
+            if (!room) {
+                const rm = rest.match(/([а-яёa-z])\s(\d{1,3}[А-ЯA-Zа-я]?)$/i);
+                if (rm) {
+                    room = rm[2];
+                    rest = rest.slice(0, rest.length - rm[2].length - 1).trim();
+                }
+            }
+            if (rest.length >= 2) leftovers.push(rest);
+        }
+        if (!teacher) {
+            const ti = leftovers.findIndex(looksLikePerson);
+            if (ti !== -1) teacher = leftovers.splice(ti, 1)[0];
+        }
+        leftovers.sort((a, b) => b.length - a.length);
+        return { subject: leftovers[0] || '', teacher: teacher, room: room };
+    };
+
+    for (let r = startRow; r < rawData.length; r++) {
+        const row = rawData[r];
+        if (!row) continue;
+
+        const foundDay = rowDay(row);
+        if (foundDay) {
+            if (isCurrentDay) break;
+            isCurrentDay = (foundDay === targetDayName);
+        }
+        if (!isCurrentDay) continue;
+
+        let allTimes = [];
+        let numCellStr = '';
+        for (let c = 0; c < 6; c++) {
+            const cell = row[c];
+            if (typeof cell === 'string') {
+                const matches = cell.match(timeRegex);
+                if (matches) allTimes.push(...matches);
+                const trimmed = cell.trim();
+                if (!numCellStr && (/^[1-9]$/.test(trimmed) || /^[1-9]\s*пара$/i.test(trimmed))) {
+                    numCellStr = trimmed.replace(/\D/g, '');
+                }
+            }
+        }
+        if (!allTimes.length) continue;
+        const finalTimes = [...new Set(allTimes)].join(' / ');
+
+        const texts = windowTexts(row).filter(t => t !== numCellStr);
+        const res = classify(texts);
+        if (!res.subject) continue;
+
+        let teacher = res.teacher, room = res.room;
+
+        if (!teacher || !room) {
+            const nrow = rawData[r + 1];
+            if (nrow && !rowDay(nrow)) {
+                const nres = classify(windowTexts(nrow));
+                if (!nres.subject) {
+                    if (!teacher && nres.teacher) teacher = nres.teacher;
+                    if (!room && nres.room) room = nres.room;
+                }
+            }
+        }
+
+        lessons.push({ num: numCellStr || '•', time: finalTimes, subject: res.subject, teacher: teacher, room: room });
+    }
+    return lessons;
+}
+
+/* ---------- Старт ---------- */
+
+document.addEventListener('DOMContentLoaded', () => {
+    if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('sw.js').catch(e => console.warn('SW:', e));
+    }
+
+    applyTheme();
+    initIOSHint();
+
+    document.getElementById('view-toggle').addEventListener('click', toggleView);
+    document.getElementById('refresh-btn').addEventListener('click', () => refreshSchedules());
+    document.querySelectorAll('.nav-item').forEach(el =>
+        el.addEventListener('click', () => switchTab(el.dataset.tab)));
+
+    if (loadSnapshot()) {
+        switchTab('schedule');
+    }
+    updateUpdatedLabel();
+    refreshSchedules();
+
+    setInterval(tick, 60000);
+    window.addEventListener('online', () => refreshSchedules());
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) {
+            tick();
+            if (!demoMode && lastUpdated && Date.now() - lastUpdated > 15 * 60 * 1000) refreshSchedules();
+        }
+    });
+});
