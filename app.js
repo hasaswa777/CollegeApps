@@ -2,7 +2,7 @@
 const SCHEDULE_PAGE_URL = 'https://politech-nsk.ru/raspisanie/';
 const PROXY = 'https://schedule-proxy.ivanushca99.workers.dev/?url=';
 
-// Запасной список прямых ссылок (если на новой странице не окажется прямых ссылок на файлы)
+// Запасной список прямых ссылок (если на новой странице не окажется прямых ссылок)
 const FALLBACK_EXCEL_URLS = [
     'https://politech-nsk.ru/raspisanie/schedules/course1.xlsx',
     'https://politech-nsk.ru/raspisanie/schedules/course2.xlsx',
@@ -17,6 +17,25 @@ let selectedGroupIndex = 0;
 let currentViewMode = 'day';
 let currentTab = 'schedule';
 let attendanceData = JSON.parse(localStorage.getItem('attendance')) || {};
+
+// Функция для fetch с тайм-аутом (чтобы не было вечной загрузки)
+async function fetchWithTimeout(resource, options = {}) {
+    const { timeout = 10000 } = options;
+    const controller = new AbortController();
+    const id = setTimeout(() => controller.abort(), timeout);
+    
+    try {
+        const response = await fetch(resource, {
+            ...options,
+            signal: controller.signal
+        });
+        clearTimeout(id);
+        return response;
+    } catch (error) {
+        clearTimeout(id);
+        throw error;
+    }
+}
 
 document.addEventListener('DOMContentLoaded', () => {
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
@@ -67,9 +86,9 @@ async function loadAllSchedules() {
         
         let excelUrls = [];
         
-        // 1. Пытаемся спарсить ссылки с новой страницы
+        // 1. Пытаемся спарсить ссылки с новой страницы (с тайм-аутом)
         try {
-            const response = await fetch(PROXY + encodeURIComponent(SCHEDULE_PAGE_URL));
+            const response = await fetchWithTimeout(PROXY + encodeURIComponent(SCHEDULE_PAGE_URL), { timeout: 8000 });
             const html = await response.text();
             const parser = new DOMParser();
             const doc = parser.parseFromString(html, 'text/html');
@@ -83,7 +102,7 @@ async function loadAllSchedules() {
                 }
             }
         } catch (e) {
-            console.warn("Не удалось спарсить HTML страницы расписания", e);
+            console.warn("Не удалось спарсить HTML страницы. Используем запасной список.", e);
         }
 
         // 2. Если ссылок нет — используем запасной список
@@ -97,7 +116,7 @@ async function loadAllSchedules() {
             count++;
             document.getElementById('content').innerHTML = `<div class="loader">Загрузка файла (${count}/${excelUrls.length})...</div>`;
             try {
-                const fileRes = await fetch(PROXY + encodeURIComponent(url));
+                const fileRes = await fetchWithTimeout(PROXY + encodeURIComponent(url), { timeout: 15000 });
                 if (!fileRes.ok) throw new Error(`Ошибка HTTP: ${fileRes.status}`);
                 const arrayBuffer = await fileRes.arrayBuffer();
                 parseAndAddFile(arrayBuffer);
@@ -107,7 +126,7 @@ async function loadAllSchedules() {
         }
 
         if (groupsList.length === 0) {
-            throw new Error("Группы не найдены. Возможно, файлы переехали или формат изменился.");
+            throw new Error("Не удалось загрузить файлы. Возможно, прокси-сервер недоступен или сайт колледжа лежит.");
         }
 
         groupsList.sort((a, b) => a.course - b.course || a.name.localeCompare(b.name));
@@ -126,7 +145,12 @@ async function loadAllSchedules() {
 
     } catch (e) {
         console.error(e);
-        document.getElementById('content').innerHTML = `<div class="error">Ошибка: ${e.message}</div>`;
+        document.getElementById('content').innerHTML = `
+            <div class="error">Ошибка: ${e.message}</div>
+            <button onclick="loadAllSchedules()" style="margin: 20px auto; display: block; padding: 12px 24px; background: var(--accent); color: var(--bg); border: none; border-radius: 8px; font-weight: bold; font-size: 16px; cursor: pointer;">
+                Повторить
+            </button>
+        `;
     }
 }
 
@@ -134,7 +158,6 @@ function parseAndAddFile(arrayBuffer) {
     try {
         const workbook = XLSX.read(arrayBuffer, { type: 'array' });
         
-        // Проходимся по всем листам (иногда расписание разбито на листы)
         workbook.SheetNames.forEach(sheetName => {
             const worksheet = workbook.Sheets[sheetName];
             let rawData = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: "" });
@@ -142,7 +165,6 @@ function parseAndAddFile(arrayBuffer) {
             rawData.forEach((row, rowIndex) => {
                 row.forEach((cell, colIndex) => {
                     if (typeof cell === 'string' && cell.trim().length > 2) {
-                        // Ищем паттерн группы (например, 224 СА)
                         if (/^\d{3}\s+[А-ЯЁA-Z]{2,4}/.test(cell.trim())) {
                             let groupName = cell.trim();
                             if (!groupsDatabase[groupName]) {
@@ -207,12 +229,23 @@ function renderCurrentTab() {
 }
 
 function renderSchedule() {
-    if (groupsList.length === 0) return;
+    const content = document.getElementById('content');
+    
+    // Если данных нет (ошибка загрузки), показываем сообщение
+    if (groupsList.length === 0) {
+        content.innerHTML = `
+            <div class="error">Расписание еще не загружено.</div>
+            <button onclick="loadAllSchedules()" style="margin: 20px auto; display: block; padding: 12px 24px; background: var(--accent); color: var(--bg); border: none; border-radius: 8px; font-weight: bold; font-size: 16px; cursor: pointer;">
+                Загрузить снова
+            </button>
+        `;
+        return;
+    }
+    
     const group = groupsList[selectedGroupIndex];
     const data = groupsDatabase[group.name];
     if (!data) return;
 
-    const content = document.getElementById('content');
     content.innerHTML = '';
 
     if (currentViewMode === 'day') {
