@@ -385,7 +385,20 @@ async function loadChangeFiles(week) {
     }
     return total;
 }
-
+async function fetchScheduleBuffer(url) {
+    const attempts = [url, url + (url.includes('?') ? '&' : '?') + 'r=' + Date.now()];
+    let lastErr = null;
+    for (const u of attempts) {
+        try {
+            const r = await fetch(PROXY + encodeURIComponent(u));
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            const buf = await r.arrayBuffer();
+            if (!buf || buf.byteLength < 500) throw new Error('Пустой ответ');
+            return { buf: buf, fromCache: r.headers.get('X-From-Cache') === '1' };
+        } catch (e) { lastErr = e; }
+    }
+    throw lastErr || new Error('Не удалось загрузить ' + url);
+}
 async function refreshSchedules() {
     if (isRefreshing) return;
     isRefreshing = true;
@@ -393,18 +406,17 @@ async function refreshSchedules() {
     try {
         let fromCache = false;
         const target = { sheets: [], db: {}, list: [] };
-        const results = await Promise.allSettled(COURSE_URLS.map(async url => {
-            const r = await fetch(PROXY + encodeURIComponent(url));
-            if (!r.ok) throw new Error('HTTP ' + r.status + ' для ' + url);
-            if (r.headers.get('X-From-Cache') === '1') fromCache = true;
-            return r.arrayBuffer();
-        }));
         let loaded = 0;
-        results.forEach((res, i) => {
-            if (res.status !== 'fulfilled') { console.warn('Ошибка загрузки файла', COURSE_URLS[i], res.reason); return; }
-            try { parseWorkbook(res.value, target); loaded++; }
-            catch (e) { console.warn('Ошибка парсинга файла', e); }
-        });
+        for (const url of COURSE_URLS) {
+            try {
+                const res = await fetchScheduleBuffer(url);
+                if (res.fromCache) fromCache = true;
+                parseWorkbook(res.buf, target);
+                loaded++;
+            } catch (e) {
+                console.warn('Ошибка загрузки файла', url, e);
+            }
+        }
         if (!loaded || !target.list.length) throw new Error('Не удалось распознать ни одной группы');
 
         const dates = collectWeekDates(target);
@@ -419,7 +431,7 @@ async function refreshSchedules() {
         await loadChangeFiles(week);
 
         week.groups = week.list.sort((a, b) =>
-            (a.course || 99) - (b.course || 99) || a.name.localeCompare(b.name, 'ru'));
+            (a.course || 99) - (b.course || 99) || a.name.localeCompare(b.name, 'ru', { numeric: true }));
         delete week.list;
         week.label = shortDate(new Date(start)) + ' – ' + shortDate(new Date(end));
         weeks = [week];
