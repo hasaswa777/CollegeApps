@@ -1,6 +1,6 @@
-/* Расписание НПК — Service Worker v7 */
+/* Расписание НПК — Service Worker v8 */
 
-const CACHE = 'college-cache-v7';
+const CACHE = 'college-cache-v8';
 const PRECACHE = [
     './',
     './index.html',
