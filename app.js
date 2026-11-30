@@ -1,9 +1,11 @@
-/* Расписание НПК — app.js v5.0 (недели из файлов, корректные даты) */
+/* Расписание НПК — app.js v5.1 (файлы из /raspisanie/schedules/, замены) */
 
-const SITE_URL = 'https://politech-nsk.ru/index.php/studentam';
+const SITE_URL = 'https://politech-nsk.ru/raspisanie/';
 const BASE_URL = 'https://politech-nsk.ru';
+const FILES_BASE = BASE_URL + '/raspisanie/schedules/';
+const COURSE_URLS = [1, 2, 3, 4].map(n => FILES_BASE + 'course' + n + '.xlsx');
 const PROXY = 'https://schedule-proxy.ivanushca99.workers.dev/?url=';
-const APP_VERSION = '5.0';
+const APP_VERSION = '5.1';
 const DAY_MS = 86400000;
 
 const DAYS = ['ВОСКРЕСЕНЬЕ', 'ПОНЕДЕЛЬНИК', 'ВТОРНИК', 'СРЕДА', 'ЧЕТВЕРГ', 'ПЯТНИЦА', 'СУББОТА'];
@@ -94,38 +96,7 @@ function agoText() {
     return groupsList.length ? 'из кэша' : '—';
 }
 
-/* ---------- Недели: разбор дат из названий файлов ---------- */
-
-function parseWeekRange(source) {
-    const s = String(source).replace(/\u00A0/g, ' ');
-    const norm = (d, mo, y) => {
-        d = +d; mo = +mo;
-        if (d < 1 || d > 31 || mo < 1 || mo > 12) return null;
-        let yy = y == null ? new Date().getFullYear() : +y;
-        if (yy < 100) yy += 2000;
-        return new Date(yy, mo - 1, d).getTime();
-    };
-    const m = s.match(/(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?\s*(?:[-–—]|по)\s*(\d{1,2})\.(\d{1,2})(?:\.(\d{2,4}))?/);
-    if (m) {
-        const a = norm(m[1], m[2], m[3] != null ? m[3] : m[6]);
-        const b = norm(m[4], m[5], m[6] != null ? m[6] : m[3]);
-        if (a != null && b != null && b >= a) {
-            const start = mondayOf(new Date(a));
-            return { start: start.getTime(), end: b };
-        }
-    }
-    const single = s.match(/(\d{1,2})\.(\d{1,2})\.(\d{2,4})/);
-    if (single) {
-        const a = norm(single[1], single[2], single[3]);
-        if (a != null) { const start = mondayOf(new Date(a)); return { start: start.getTime(), end: addDays(start, 5).getTime() }; }
-    }
-    const singleNoYear = s.match(/(?:^|[^\d.])(\d{1,2})\.(\d{1,2})(?![\d.])/);
-    if (singleNoYear) {
-        const a = norm(singleNoYear[1], singleNoYear[2], null);
-        if (a != null) { const start = mondayOf(new Date(a)); return { start: start.getTime(), end: addDays(start, 5).getTime() }; }
-    }
-    return null;
-}
+/* ---------- Недели ---------- */
 
 function currentWeek() {
     const w = weeks.find(x => x.key === activeWeekKey);
@@ -237,7 +208,7 @@ function parseWorkbook(arrayBuffer, target) {
             row.forEach((cell, colIndex) => {
                 if (typeof cell !== 'string') return;
                 const name = cell.trim();
-                if (name.length > 2 && /^\d{3}\s+[А-ЯЁA-Z]{2,4}/.test(name) && !target.db[name]) {
+                if (name.length > 2 && /^\d{3,4}\s+[А-ЯЁA-Z]{2,4}/.test(name) && !target.db[name]) {
                     if (sheetId === -1) sheetId = target.sheets.push(rawData) - 1;
                     target.db[name] = { sheetId: sheetId, rowIndex: rowIndex, colIndex: colIndex };
                     target.list.push({ name: name, course: detectCourse(name) });
@@ -247,78 +218,211 @@ function parseWorkbook(arrayBuffer, target) {
     }
 }
 
+function collectWeekDates(target) {
+    const dates = [];
+    target.sheets.forEach(rows => {
+        rows.forEach(row => {
+            const t = typeof row[0] === 'string' ? row[0] : '';
+            const re = /(\d{2})\.(\d{2})\.(\d{4})/g;
+            let m;
+            while ((m = re.exec(t)) !== null) {
+                const ts = new Date(+m[3], +m[2] - 1, +m[1]).getTime();
+                if (!dates.includes(ts)) dates.push(ts);
+            }
+        });
+    });
+    return dates;
+}
+
+/* ---------- Разметка листа (для файлов замен) ---------- */
+
+const TIME_CELL_RE = /\d{1,2}:\d{2}\s*[-–—]\s*\d{1,2}:\d{2}/;
+const WEEKDAY_RE = /понедельник|вторник|среда|четверг|пятница|суббота|воскресенье/i;
+const GROUP_NAME_RE = /^\d{3,4}\s+[А-ЯЁA-Z]{2,4}/;
+
+function analyzeLayout(rawData) {
+    let groupRowIndex = -1;
+    for (let r = 0; r < Math.min(rawData.length, 30); r++) {
+        const row = rawData[r] || [];
+        for (let c = 0; c < 4; c++) {
+            if (/^группа\s*:?\s*$/i.test(cleanCell(row[c]))) { groupRowIndex = r; break; }
+        }
+        if (groupRowIndex !== -1) break;
+    }
+    if (groupRowIndex === -1) return null;
+    const subRow = groupRowIndex + 1;
+
+    const roomCols = [];
+    for (let r = Math.max(0, groupRowIndex - 3); r < groupRowIndex; r++) {
+        const row = rawData[r] || [];
+        const cols = [];
+        row.forEach((cell, c) => { if (/^ауд\.?$/i.test(cleanCell(cell))) cols.push(c); });
+        if (cols.length > roomCols.length) { roomCols.length = 0; roomCols.push(...cols); }
+    }
+
+    let bodyStart = -1;
+    for (let r = subRow + 1; r < rawData.length; r++) {
+        const row = rawData[r] || [];
+        for (let c = 0; c < 6; c++) {
+            if (TIME_CELL_RE.test(String(row[c] == null ? '' : row[c]))) { bodyStart = r; break; }
+        }
+        if (bodyStart !== -1) break;
+    }
+    if (bodyStart === -1) return null;
+
+    const gRow = rawData[groupRowIndex] || [];
+    const sRow = rawData[subRow] || [];
+    const starts = [];
+    gRow.forEach((cell, c) => {
+        if (c >= 4 && GROUP_NAME_RE.test(cleanCell(cell))) starts.push(c);
+    });
+    const groups = starts.map((start, i) => {
+        const end = i + 1 < starts.length ? starts[i + 1] - 1 : gRow.length - 1;
+        let sub2 = -1;
+        for (let c = start + 1; c <= end; c++) if (cleanCell(sRow[c]) === '2') { sub2 = c; break; }
+        if (sub2 === -1) sub2 = start + 2;
+        const r1 = roomCols.filter(c => c >= start + 1 && c <= sub2 - 1);
+        const r2 = roomCols.filter(c => c >= sub2 && c <= end);
+        return {
+            startCol: start, endCol: end, sub2Start: sub2,
+            room1Col: r1.length ? r1[r1.length - 1] : sub2 - 1,
+            room2Col: r2.length ? r2[r2.length - 1] : end
+        };
+    });
+    return { groupRowIndex: groupRowIndex, subRow: subRow, bodyStart: bodyStart, groups: groups };
+}
+
+function setCell(rows, r, c, val) {
+    if (!rows[r]) rows[r] = [];
+    while (rows[r].length <= c) rows[r].push('');
+    rows[r][c] = val;
+}
+
+function writeChange(sheet, r, grp, subgroup, subject, teacher, room) {
+    if (!sheet[r]) return;
+    const merged = !!cleanCell(sheet[r][grp.startCol]) && !cleanCell(sheet[r][grp.sub2Start]);
+    const targets = subgroup === '1' ? [1] : subgroup === '2' ? [2] : [1, 2];
+    if (merged && targets.length === 1) {
+        const other = targets[0] === 1 ? 2 : 1;
+        const oSubj = other === 1 ? grp.startCol : grp.sub2Start;
+        const oRoom = other === 1 ? grp.room1Col : grp.room2Col;
+        const srcSubj = sheet[r][grp.startCol];
+        const srcTeach = (sheet[r + 1] || [])[grp.startCol];
+        const srcRoom = cleanCell(sheet[r][grp.room1Col]) ? sheet[r][grp.room1Col] : sheet[r][grp.room2Col];
+        if (!cleanCell(sheet[r][oSubj])) setCell(sheet, r, oSubj, srcSubj);
+        if (!cleanCell((sheet[r + 1] || [])[oSubj])) setCell(sheet, r + 1, oSubj, srcTeach || '');
+        if (!cleanCell(sheet[r][oRoom])) setCell(sheet, r, oRoom, srcRoom || '');
+    }
+    targets.forEach(t => {
+        const sc = t === 1 ? grp.startCol : grp.sub2Start;
+        const rc = t === 1 ? grp.room1Col : grp.room2Col;
+        if (subject) setCell(sheet, r, sc, subject);
+        if (teacher) setCell(sheet, r + 1, sc, teacher);
+        if (room) setCell(sheet, r, rc, room);
+    });
+}
+
+function applyChangeWorkbook(week, layouts, wb) {
+    let applied = 0;
+    for (const sheetName of wb.SheetNames) {
+        const rows = XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { header: 1, defval: '' });
+        let currentDay = '', lastGroup = '';
+        rows.forEach(row => {
+            const col0 = cleanCell(row[0]), col1 = cleanCell(row[1]), col2 = cleanCell(row[2]);
+            if (!col0 && !col1 && !col2) return;
+            if (!col1 && !col2 && (/\d{2}\.\d{2}\.\d{4}/.test(col0) || WEEKDAY_RE.test(col0))) {
+                currentDay = col0; lastGroup = ''; return;
+            }
+            if (/^группа$/i.test(col0) || /^подгруппа$/i.test(col1) || /^пара$/i.test(col2)) return;
+            const hasSub = /^[12]$/.test(col1) || (col0 === '' && col1 !== '' && col2 !== '') || cleanCell(row[7]) !== '';
+            const groupName = col0 || lastGroup;
+            if (col0) lastGroup = col0;
+            const subgroup = hasSub ? col1 : '';
+            const pairNum = hasSub ? col2 : col1;
+            const newSubject = cleanCell(row[hasSub ? 5 : 4]);
+            const newTeacher = cleanCell(row[hasSub ? 6 : 5]);
+            const newRoom = cleanCell(row[hasSub ? 7 : 6]);
+            if (!pairNum || !groupName) return;
+            const ref = week.db[groupName];
+            if (!ref) return;
+            const layout = layouts[ref.sheetId];
+            if (!layout) return;
+            const grp = layout.groups.find(g => g.startCol === ref.colIndex);
+            if (!grp) return;
+            const sheet = week.sheets[ref.sheetId];
+            const wantDay = (currentDay.match(WEEKDAY_RE) || [''])[0].toLowerCase();
+            let dayText = '';
+            for (let r = layout.bodyStart; r < sheet.length; r += 2) {
+                const row = sheet[r] || [];
+                const d0 = cleanCell(row[0]);
+                if (d0 && WEEKDAY_RE.test(d0)) dayText = d0;
+                const dayOk = !wantDay || dayText.toLowerCase().includes(wantDay);
+                const pairOk = cleanCell(row[1]) === pairNum;
+                if (!dayOk || !pairOk) continue;
+                writeChange(sheet, r, grp, subgroup, newSubject, newTeacher, newRoom);
+                applied++;
+                break;
+            }
+        });
+    }
+    return applied;
+}
+
+async function loadChangeFiles(week) {
+    const layouts = week.sheets.map(analyzeLayout);
+    let total = 0;
+    for (let n = 1; n <= 20; n++) {
+        let buf;
+        try {
+            const r = await fetch(PROXY + encodeURIComponent(FILES_BASE + 'change' + n + '.xlsx'));
+            if (!r.ok) break;
+            buf = await r.arrayBuffer();
+        } catch (e) { break; }
+        try {
+            const wb = XLSX.read(buf, { type: 'array' });
+            total += applyChangeWorkbook(week, layouts, wb);
+        } catch (e) { console.warn('Ошибка файла замен change' + n + ':', e); }
+    }
+    return total;
+}
+
 async function refreshSchedules() {
     if (isRefreshing) return;
     isRefreshing = true;
     updateRefreshUI();
     try {
-        const res = await fetch(PROXY + encodeURIComponent(SITE_URL));
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        const fromCache = res.headers.get('X-From-Cache') === '1';
-        const html = await res.text();
-        const doc = new DOMParser().parseFromString(html, 'text/html');
-
-        const fileInfos = [];
-        doc.querySelectorAll('a[href]').forEach(link => {
-            const href = link.getAttribute('href') || '';
-            const low = href.toLowerCase();
-            if (!(low.includes('.xlsx') || low.includes('.xls'))) return;
-            const full = href.startsWith('http') ? href : BASE_URL + href;
-            if (fileInfos.some(f => f.url === full)) return;
-            const range = parseWeekRange(safeDecode(full) + ' ' + (link.textContent || ''));
-            fileInfos.push({ url: full, start: range ? range.start : null, end: range ? range.end : null });
-        });
-        if (!fileInfos.length) throw new Error('На странице не найдено файлов расписания');
-
-        const today0 = dateOnly(new Date());
-        const dated = fileInfos.filter(f => f.start != null).sort((a, b) => b.start - a.start);
-        const recent = dated.filter(f => f.start >= today0 - 21 * DAY_MS && f.start <= today0 + 35 * DAY_MS);
-        let pool = recent.length ? recent : dated.slice(0, 8);
-        pool = pool.concat(fileInfos.filter(f => f.start == null)).slice(0, 16);
-        if (!pool.length) pool = fileInfos.slice(0, 16);
-
-        const results = await Promise.allSettled(pool.map(async f => {
-            const r = await fetch(PROXY + encodeURIComponent(f.url));
-            if (!r.ok) throw new Error('HTTP ' + r.status + ' для ' + f.url);
-            const lm = r.headers.get('Last-Modified');
-            const buf = await r.arrayBuffer();
-            return { buf: buf, lm: lm };
+        let fromCache = false;
+        const target = { sheets: [], db: {}, list: [] };
+        const results = await Promise.allSettled(COURSE_URLS.map(async url => {
+            const r = await fetch(PROXY + encodeURIComponent(url));
+            if (!r.ok) throw new Error('HTTP ' + r.status + ' для ' + url);
+            if (r.headers.get('X-From-Cache') === '1') fromCache = true;
+            return r.arrayBuffer();
         }));
-
-        const weekMap = new Map();
-        results.forEach((r, i) => {
-            if (r.status !== 'fulfilled') { console.warn('Ошибка загрузки файла', r.reason); return; }
-            const f = pool[i];
-            let start = f.start, end = f.end;
-            if (start == null && r.value.lm) {
-                const d = new Date(r.value.lm);
-                if (!isNaN(d.getTime())) { const m = mondayOf(d); start = m.getTime(); end = addDays(m, 5).getTime(); }
-            }
-            const key = start != null ? String(start) : 'nodate';
-            if (!weekMap.has(key)) weekMap.set(key, { key: key, start: start, end: end, sheets: [], db: {}, list: [] });
-            try { parseWorkbook(r.value.buf, weekMap.get(key)); }
+        let loaded = 0;
+        results.forEach((res, i) => {
+            if (res.status !== 'fulfilled') { console.warn('Ошибка загрузки файла', COURSE_URLS[i], res.reason); return; }
+            try { parseWorkbook(res.value, target); loaded++; }
             catch (e) { console.warn('Ошибка парсинга файла', e); }
         });
+        if (!loaded || !target.list.length) throw new Error('Не удалось распознать ни одной группы');
 
-        let newWeeks = [...weekMap.values()].filter(w => w.list.length);
-        if (!newWeeks.length) throw new Error('Не удалось распознать ни одной группы');
+        const dates = collectWeekDates(target);
+        const m = fallbackMonday();
+        const start = dates.length ? Math.min.apply(null, dates) : m.getTime();
+        const end = dates.length ? Math.max.apply(null, dates) : addDays(m, 5).getTime();
+        const week = {
+            key: String(start), start: start, end: end,
+            sheets: target.sheets, db: target.db, list: target.list
+        };
 
-        newWeeks.forEach(w => {
-            w.groups = w.list.sort((a, b) =>
-                (a.course || 99) - (b.course || 99) || a.name.localeCompare(b.name, 'ru'));
-            delete w.list;
-            if (w.start == null) {
-                const m = fallbackMonday();
-                w.start = m.getTime();
-                w.end = addDays(m, 5).getTime();
-                w.label = 'Без даты';
-            } else {
-                if (w.end == null) w.end = addDays(new Date(w.start), 5).getTime();
-                w.label = shortDate(new Date(w.start)) + ' – ' + shortDate(new Date(w.end));
-            }
-        });
-        newWeeks.sort((a, b) => a.start - b.start);
-        weeks = newWeeks;
+        await loadChangeFiles(week);
+
+        week.groups = week.list.sort((a, b) =>
+            (a.course || 99) - (b.course || 99) || a.name.localeCompare(b.name, 'ru'));
+        delete week.list;
+        week.label = shortDate(new Date(start)) + ' – ' + shortDate(new Date(end));
+        weeks = [week];
         demoMode = false;
         showTodayOverride = false;
 
@@ -386,11 +490,11 @@ function packWeek(w) {
 
 function saveSnapshot() {
     try {
-        localStorage.setItem('scheduleCache', JSON.stringify({ v: 5, t: lastUpdated, activeWeekKey: activeWeekKey, weeks: weeks.map(packWeek) }));
+        localStorage.setItem('scheduleCache', JSON.stringify({ v: 6, t: lastUpdated, activeWeekKey: activeWeekKey, weeks: weeks.map(packWeek) }));
     } catch (e) {
         try {
             const w = weeks.find(x => x.key === activeWeekKey);
-            localStorage.setItem('scheduleCache', JSON.stringify({ v: 5, t: lastUpdated, activeWeekKey: activeWeekKey, weeks: w ? [packWeek(w)] : [] }));
+            localStorage.setItem('scheduleCache', JSON.stringify({ v: 6, t: lastUpdated, activeWeekKey: activeWeekKey, weeks: w ? [packWeek(w)] : [] }));
         } catch (e2) { console.warn('Кэш расписания не сохранён:', e2); }
     }
 }
@@ -1097,6 +1201,7 @@ function isTeacherText(t) {
 function isRoomText(t) {
     return /^[0-9]{1,4}[а-яА-Яa-zA-Z]?$/.test(t) ||
         /^[0-9]{1,3}\/[0-9]$/.test(t) ||
+        /^[А-ЯЁA-Z]\/[А-ЯЁA-Z]$/.test(t) ||
         (t.length <= 14 && /зал|ауд|спорт/i.test(t));
 }
 
