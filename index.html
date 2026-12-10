@@ -3,10 +3,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <meta name="description" content="Расписание занятий Новосибирского политехнического колледжа: пары на день и неделю, учёт посещаемости, офлайн-режим.">
-    <meta name="theme-color" id="meta-theme" content="#1C1B1F">
+    <meta name="description" content="Расписание занятий Новосибирского политехнического колледжа: пары на день и неделю, режим преподавателя, учёт посещаемости, офлайн-режим.">
+    <meta name="theme-color" id="meta-theme" content="#0B1D33">
     <title>Расписание НПК</title>
-
     <link rel="manifest" href="manifest.json">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="mobile-web-app-capable" content="yes">
@@ -15,7 +14,6 @@
     <link rel="apple-touch-icon" href="icon-192.png">
     <link rel="icon" type="image/png" href="icon-192.png">
     <link rel="stylesheet" href="style.css">
-
     <script defer src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js" crossorigin="anonymous"></script>
     <script defer src="app.js"></script>
 </head>
@@ -35,6 +33,8 @@
         <div class="loader">Загрузка данных...</div>
     </div>
 
+    <button class="today-fab" id="today-fab" hidden><span class="fab-flake">❄</span> Сегодня</button>
+
     <div class="ios-hint" id="ios-hint">
         <span><b>Совет:</b> нажмите «Поделиться» → «На экран "Домой"», чтобы установить приложение.</span>
         <button class="ios-hint-close" id="ios-hint-close" aria-label="Скрыть подсказку">✕</button>
@@ -48,7 +48,7 @@
             <span class="nav-icon">📊</span><span>Посещаемость</span>
         </div>
         <div class="nav-item" data-tab="settings" id="nav-settings" role="button" tabindex="0">
-            <span class="nav-icon">⚙️</span><span>Настройки</span>
+            <span class="nav-icon" id="nav-settings-icon">⚙️</span><span>Настройки</span>
         </div>
     </div>
 </body>
