@@ -1,17 +1,9 @@
-/* Расписание НПК — Service Worker v8 */
-
-const CACHE = 'college-cache-v8';
+/* Расписание НПК — Service Worker v9 */
+const CACHE = 'college-cache-v9';
 const PRECACHE = [
-    './',
-    './index.html',
-    './style.css',
-    './app.js',
-    './manifest.json',
-    './icon-192.png',
-    './icon-512.png',
+    './', './index.html', './style.css', './app.js', './manifest.json', './icon-192.png',
     'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js'
 ];
-
 self.addEventListener('install', e => {
     e.waitUntil((async () => {
         const cache = await caches.open(CACHE);
@@ -19,7 +11,6 @@ self.addEventListener('install', e => {
         await self.skipWaiting();
     })());
 });
-
 self.addEventListener('activate', e => {
     e.waitUntil((async () => {
         const keys = await caches.keys();
@@ -27,15 +18,13 @@ self.addEventListener('activate', e => {
         await self.clients.claim();
     })());
 });
-
 async function fromCache(cache, request) {
     const cached = await cache.match(request, { ignoreVary: true });
     if (!cached) return null;
     const headers = new Headers(cached.headers);
     headers.set('X-From-Cache', '1');
-    return new Response(cached.body, { status: cached.status, statusText: cached.statusText, headers: headers });
+    return new Response(cached.body, { status: cached.status, statusText: cached.statusText, headers });
 }
-
 self.addEventListener('fetch', e => {
     const req = e.request;
     if (req.method !== 'GET' || !req.url.startsWith('http')) return;
