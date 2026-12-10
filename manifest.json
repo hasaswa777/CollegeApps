@@ -1,16 +1,16 @@
 {
-  "name": "Расписание НПК",
-  "short_name": "Расписание",
-  "description": "Расписание занятий колледжа: день, неделя, посещаемость, офлайн",
-  "start_url": "/CollegeApps/index.html",
-  "scope": "/CollegeApps/",
-  "display": "standalone",
-  "orientation": "portrait",
-  "background_color": "#1C1B1F",
-  "theme_color": "#1C1B1F",
-  "icons": [
-    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
-    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
-    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
-  ]
+    "name": "Расписание НПК",
+    "short_name": "Расписание",
+    "description": "Расписание занятий Новосибирского политехнического колледжа: день и неделя, режим преподавателя, посещаемость, офлайн.",
+    "lang": "ru",
+    "start_url": "./",
+    "scope": "./",
+    "display": "standalone",
+    "orientation": "portrait",
+    "background_color": "#0B1D33",
+    "theme_color": "#0B1D33",
+    "icons": [
+        { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+        { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" }
+    ]
 }
