@@ -1057,7 +1057,7 @@ function renderTeacherSchedule() {
         const summary = teacher.surname + lessons.map(l => ' — ' + l.num + ' пара — ' + l.group).join('');
         let rows = '';
         lessons.forEach(l => {
-            rows += '<div class="td-row"><div class="td-time"><div class="p">Пара ' + l.num + '</div><div class="t">' + esc(l.time) + '</div></div>' +
+                rows += '<div class="td-row"><div class="td-time"><div class="p">Пара ' + l.num + '</div><div class="t">' + String(l.time).split('/').map(s => s.trim()).filter(Boolean).map(t => '<span>' + esc(t) + '</span>').join('') + '</div></div>' +
                 '<div class="td-main"><div class="s">' + esc(l.subject || 'Дисциплина не указана') + '</div><div class="g">' + esc(l.group) + '</div></div>' +
                 (l.room ? '<div class="td-room">' + esc(l.room) + '</div>' : '') + '</div>';
         });
