@@ -1,4 +1,4 @@
-/* Расписание НПК — зима, v6.2: время под преподавателем */
+/* Расписание НПК — зима, v6.3: раскладка карточки как в эталоне */
 :root{
     --bg:#0B1D33; --bg2:#0E2540; --surface:rgba(18,42,66,.78); --surface2:rgba(24,54,84,.85);
     --overlay:rgba(6,14,26,.72); --scrim:rgba(3,8,15,.6);
@@ -116,23 +116,24 @@ body.light .group-pill.active{color:#fff; background:linear-gradient(135deg,var(
 .day-title.today{color:var(--ice);}
 .day-date{font-weight:500; opacity:.8;}
 
-/* Карточка пары: предмет → преподаватель → время под ним; кабинет и отметка справа */
-.lesson-card{display:grid; grid-template-columns:minmax(0,1fr) auto; grid-template-areas:"info side" "time side";
-    gap:4px 12px; align-items:start; padding:12px; border-radius:16px; margin-bottom:8px;
+/* Карточка пары: слева № пары и время под ним, по центру предмет над фамилией,
+   справа кабинет и отметка посещаемости — как на эталонном скриншоте */
+.lesson-card{display:grid; grid-template-columns:auto minmax(0,1fr) auto; grid-template-areas:"time info side";
+    gap:12px; align-items:center; padding:12px; border-radius:16px; margin-bottom:8px;
     background:var(--surface); border:1px solid var(--line); backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px);
     transition:transform .15s ease, border-color .2s;}
 .lesson-card:hover{transform:translateY(-1px); border-color:rgba(127,203,255,.4);}
 .lesson-card.today{border-color:rgba(127,203,255,.45);}
 .lesson-card.now{border-color:var(--mint); box-shadow:0 0 0 1px var(--mint), 0 8px 24px rgba(92,230,168,.18);}
+.lesson-time-block{grid-area:time; min-width:86px; display:flex; flex-direction:column; gap:4px; justify-content:center;
+    border-right:1px dashed var(--line); padding-right:10px;}
+.lesson-num{font-size:12px; font-weight:800; color:var(--gold); white-space:nowrap;}
+.lesson-time{display:flex; flex-direction:column; gap:2px; font-size:11px; color:var(--text-muted); line-height:1.5;}
+.lesson-time span{white-space:nowrap;}
 .lesson-info{grid-area:info; min-width:0;}
 .lesson-subject{font-size:15px; font-weight:700; line-height:1.35; overflow-wrap:break-word;}
-.lesson-meta{margin-top:3px; font-size:12.5px; color:var(--text-muted); overflow-wrap:break-word;}
-.lesson-time-block{grid-area:time; min-width:0; display:flex; flex-direction:row; align-items:baseline; flex-wrap:wrap;
-    gap:2px 10px; border-top:1px dashed var(--line); padding-top:6px; margin-top:2px;}
-.lesson-num{font-size:12px; font-weight:800; color:var(--gold); white-space:nowrap;}
-.lesson-time{display:flex; flex-direction:row; flex-wrap:wrap; gap:2px 12px; font-size:11px; color:var(--text-muted); line-height:1.5;}
-.lesson-time span{white-space:nowrap;}
-.lesson-side{grid-area:side; align-self:center; display:flex; flex-direction:column; align-items:flex-end; justify-content:center; gap:8px;}
+.lesson-meta{margin-top:4px; font-size:12.5px; color:var(--text-muted); overflow-wrap:break-word;}
+.lesson-side{grid-area:side; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px;}
 .room-badge{font-size:12.5px; font-weight:800; padding:4px 10px; border-radius:9px; color:#EFEAFF; white-space:nowrap;
     background:linear-gradient(135deg,#3A3550,#544A73); border:1px solid rgba(227,155,255,.3);}
 body.light .room-badge{color:#fff; background:linear-gradient(135deg,#5A5480,#7A6FA8);}
@@ -252,18 +253,18 @@ body.light .td-head{color:#12304C;}
 body.light .teacher-day.today .td-head{color:#F2FAFF;}
 .td-badge{margin-left:auto; font-size:10px; padding:2px 8px; border-radius:999px; background:rgba(92,230,168,.2); color:var(--mint); border:1px solid rgba(92,230,168,.4); white-space:nowrap;}
 .td-summary{padding:9px 14px; font-size:12.5px; font-weight:700; color:var(--ice); border-bottom:1px dashed var(--line); overflow-wrap:break-word;}
-/* Строка преподавателя: предмет → группа → время под ней; кабинет справа */
-.td-row{display:grid; grid-template-columns:minmax(0,1fr) auto; grid-template-areas:"main room" "time room";
-    gap:4px 12px; align-items:start; padding:10px 14px;}
+/* Строка преподавателя: та же раскладка — время слева, предмет/группа по центру, кабинет справа */
+.td-row{display:grid; grid-template-columns:auto minmax(0,1fr) auto; grid-template-areas:"time main room";
+    gap:12px; align-items:center; padding:10px 14px;}
 .td-row + .td-row{border-top:1px dashed var(--line);}
+.td-time{grid-area:time; min-width:96px; display:flex; flex-direction:column; gap:3px; justify-content:center;
+    border-right:1px dashed var(--line); padding-right:10px;}
+.td-time .p{font-size:13px; font-weight:800; color:var(--gold); white-space:nowrap;}
+.td-time .t{display:flex; flex-direction:column; gap:2px; font-size:10.5px; color:var(--text-muted); line-height:1.45;}
+.td-time .t span{white-space:nowrap;}
 .td-main{grid-area:main; min-width:0;}
 .td-main .s{font-size:14px; font-weight:700; overflow-wrap:break-word;}
 .td-main .g{font-size:12px; color:var(--ice); overflow-wrap:break-word;}
-.td-time{grid-area:time; min-width:0; display:flex; flex-direction:row; align-items:baseline; flex-wrap:wrap;
-    gap:2px 10px; border-top:1px dashed var(--line); padding-top:6px; margin-top:2px;}
-.td-time .p{font-size:13px; font-weight:800; color:var(--gold); white-space:nowrap;}
-.td-time .t{display:flex; flex-direction:row; flex-wrap:wrap; gap:2px 10px; font-size:10.5px; color:var(--text-muted); line-height:1.45;}
-.td-time .t span{white-space:nowrap;}
 .td-room{grid-area:room; align-self:center; font-size:12.5px; font-weight:800; padding:5px 10px; border-radius:9px;
     color:#EFEAFF; white-space:nowrap; background:linear-gradient(135deg,#3A3550,#544A73);}
 body.light .td-room{color:#fff;}
@@ -305,16 +306,23 @@ body.light .td-room{color:#fff;}
 
 @media (max-width:560px){
     .content{padding:12px 10px 120px;}
-    .lesson-card{padding:12px; gap:3px 10px;}
-    .td-row{padding:10px 12px; gap:3px 10px;}
+    .lesson-card{gap:10px; padding:12px;}
+    .td-row{gap:10px; padding:10px 12px;}
     .teacher-head h2{font-size:17px;}
     .header h1{font-size:18px;}
     .header{padding-left:12px; padding-right:12px;}
 }
-@media (max-width:360px){
-    .lesson-subject{font-size:14px;}
+@media (max-width:400px){
+    .lesson-time-block{min-width:78px; padding-right:8px;}
     .lesson-time{font-size:10.5px;}
+    .td-time{min-width:84px; padding-right:8px;}
     .td-time .t{font-size:10px;}
+}
+@media (max-width:340px){
+    .lesson-time-block{min-width:72px;}
+    .lesson-time{font-size:10px;}
+    .lesson-subject{font-size:14px;}
+    .td-time{min-width:76px;}
     .course-chip.winter{min-width:92px; height:56px;}
     .group-pill{padding:6px 11px; font-size:12px;}
 }
